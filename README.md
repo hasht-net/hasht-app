@@ -153,8 +153,26 @@ and later and moves the call to a headset that connects, or back to the best
 remaining device when one goes away. Android 11 and below get the install-time
 `BLUETOOTH` permission, which is all the WebView needs there.
 
-iOS declares the audio background mode. Background microphone behavior still
-needs device verification.
+iOS declares the audio background mode, which is what keeps WKWebView's
+microphone live in the background and with the screen locked (iOS 17.5 and
+later). It does not use CallKit: CallKit takes over the audio session, which
+silences capture running in WebKit's own process, and Hasht has no ringing
+calls for it to present.
+
+A phone call, Siri or an alarm still mutes the page's capture, and WebKit
+leaves it muted afterwards. `CallCapture` unmutes the microphone and camera
+when the interruption ends or the app comes back to the foreground, and tells
+the page through `captureInterrupted` and `captureResumed`. It acts only on
+capture WebKit muted itself, never on the user's own mute.
+
+Screen sharing comes from WebKit's `getDisplayMedia`, which iOS 27 added. iOS
+stops a screen capture when the app leaves the screen unless the app declares
+the `screen-capture` background mode, so it does. iOS 27 replaced ReplayKit's
+Broadcast Upload Extension for this; one would also have to be a WebRTC peer
+of its own, since calls run in the page.
+
+Background microphone, interruption recovery and background screen sharing
+still need device verification.
 
 ### Home-screen quick actions
 

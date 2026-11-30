@@ -33,6 +33,9 @@ user-configured instance.
   `CallAudioRoute.java` — Android-only; keeps the mic alive during a
   backgrounded call and moves call audio to headsets that connect mid-call. See
   README, "Calls in the background".
+- `ios/App/App/CallCapturePlugin.swift` (`src/plugins/callCapture.ts`) —
+  iOS-only; unmutes a call's mic and camera after a phone call or other audio
+  interruption. Same README section.
 - `android/.../NativeSpeechPlugin.java` — Android-only TextToSpeech, since the
   WebView has no `speechSynthesis`. iOS uses WKWebView's own.
 - `ShareTarget` — the system share sheet target. `src/plugins/shareTarget.ts`;

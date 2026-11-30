@@ -23,6 +23,7 @@ class MainViewController: CAPBridgeViewController {
     private let nativeAuth = NativeAuthPlugin()
     private let nativePush = NativePushPlugin()
     private let appShortcuts = AppShortcutsPlugin()
+    private let callCapture = CallCapturePlugin()
     private let shareSessionSync = ShareSessionSync()
     // WKWebView holds its delegates weakly.
     private var linkDelegate: LinkUIDelegate?
@@ -52,6 +53,7 @@ class MainViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(nativePush)
         // After ServerConfig: a cold launch's quick action may switch servers.
         bridge?.registerPluginInstance(appShortcuts)
+        bridge?.registerPluginInstance(callCapture)
         if let webView = webView, let original = webView.uiDelegate {
             linkDelegate = LinkUIDelegate(wrapping: original, presenter: self)
             linkDelegate?.serverConfig = serverConfig

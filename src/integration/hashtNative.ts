@@ -219,6 +219,36 @@ export async function endCallSession(): Promise<void> {
   await capacitor()?.Plugins?.CallSession?.stop();
 }
 
+export type NativeCaptureState = 'active' | 'muted' | 'none';
+
+export interface NativeCaptureStatus {
+  microphone: NativeCaptureState;
+  camera: NativeCaptureState;
+}
+
+/**
+ * iOS only. A phone call, Siri or an alarm mutes the call's mic and camera,
+ * and the shell unmutes them when it ends or the app comes back, without the
+ * page's help. These say when that happened so the page can resync: on
+ * `interrupted`, show the user they can't be heard; on `resumed`, anything
+ * still `muted` was refused by the system, so prompt the user instead of
+ * assuming they are live. `muted` is never the user's own mute toggle.
+ * A no-op on shells without `CallCapture`.
+ */
+export function onNativeCaptureChange(handlers: {
+  interrupted?: (state: NativeCaptureStatus) => void;
+  resumed?: (state: NativeCaptureStatus) => void;
+}): void {
+  const plugin = capacitor()?.Plugins?.CallCapture;
+  if (!plugin) return;
+  if (handlers.interrupted) {
+    void plugin.addListener('captureInterrupted', handlers.interrupted as (data: unknown) => void);
+  }
+  if (handlers.resumed) {
+    void plugin.addListener('captureResumed', handlers.resumed as (data: unknown) => void);
+  }
+}
+
 /**
  * Returns the shell to the instance wizard. The shell shows no server-switching
  * control of its own, so the frontend owns this entirely — offer it both from
