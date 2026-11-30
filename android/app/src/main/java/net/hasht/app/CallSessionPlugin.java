@@ -39,8 +39,7 @@ public class CallSessionPlugin extends Plugin {
             return;
         }
         try {
-            ContextCompat.startForegroundService(
-                getContext(), OngoingCallService.intent(getContext(), call.getString("title")));
+            OngoingCallService.startCall(getContext(), call.getString("title"));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) route.start();
             call.resolve();
         } catch (RuntimeException e) {
@@ -64,6 +63,6 @@ public class CallSessionPlugin extends Plugin {
 
     private void stopService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) route.stop();
-        getContext().stopService(OngoingCallService.intent(getContext(), null));
+        OngoingCallService.stopCall(getContext());
     }
 }

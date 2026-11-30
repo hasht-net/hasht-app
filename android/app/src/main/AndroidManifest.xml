@@ -71,11 +71,12 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- Started by CallSession while a call is live; see OngoingCallService. -->
+        <!-- Started by CallSession while a call is live, and by ScreenShare
+             while sharing; see OngoingCallService. -->
         <service
             android:name=".OngoingCallService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|mediaProjection" />
 
         <!-- Decrypts the push relay's FCM data messages; see HashtMessagingService. -->
         <service
@@ -120,4 +121,5 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
 </manifest>

@@ -46,6 +46,7 @@ public class MainActivity extends BridgeActivity {
         config = ServerConfigPlugin.runtimeConfig(this);
         registerPlugin(ServerConfigPlugin.class);
         registerPlugin(CallSessionPlugin.class);
+        registerPlugin(ScreenSharePlugin.class);
         registerPlugin(NativeAuthPlugin.class);
         registerPlugin(NativePushPlugin.class);
         registerPlugin(ShareTargetPlugin.class);

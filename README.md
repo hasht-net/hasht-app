@@ -153,6 +153,26 @@ and later and moves the call to a headset that connects, or back to the best
 remaining device when one goes away. Android 11 and below get the install-time
 `BLUETOOTH` permission, which is all the WebView needs there.
 
+Android doesn't use Core-Telecom, its counterpart to CallKit. The microphone
+foreground service is what keeps a call alive in the background, and Hasht has
+no ringing calls to present. Telecom would add hold during phone calls and
+car/watch call controls, which isn't worth a self-managed call for now.
+
+Android's WebView has no `getDisplayMedia`, so `ScreenShare` captures the screen
+with MediaProjection instead. It sends JPEG frames over a message port to the
+page, which only the page's own origin can receive. The frontend turns these
+back into a video track with `MediaStreamTrackGenerator`, through
+`captureNativeScreen`. While sharing, `OngoingCallService` adds the
+mediaProjection type (Android 14 won't create the projection without it), so
+the share continues while another app is open or the screen is locked. Its
+notification says the screen is being shared. The system's "Stop sharing" ends
+the track as the browser's would. The share has no audio, and frames stop
+coming when the screen doesn't change, so the last one is repeated each second
+for people who join later.
+
+The Play Console needs a foreground-service declaration for mediaProjection
+too, with a video of a share continuing in the background.
+
 iOS declares the audio background mode, which is what keeps WKWebView's
 microphone live in the background and with the screen locked (iOS 17.5 and
 later). It does not use CallKit: CallKit takes over the audio session, which

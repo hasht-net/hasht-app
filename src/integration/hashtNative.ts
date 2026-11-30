@@ -219,6 +219,120 @@ export async function endCallSession(): Promise<void> {
   await capacitor()?.Plugins?.CallSession?.stop();
 }
 
+interface TrackGeneratorConstructor {
+  new (init: { kind: 'video' }): MediaStreamTrack & { writable: WritableStream<VideoFrame> };
+}
+
+function trackGenerator(): TrackGeneratorConstructor | undefined {
+  return (window as unknown as { MediaStreamTrackGenerator?: TrackGeneratorConstructor })
+    .MediaStreamTrackGenerator;
+}
+
+/**
+ * Android only: the WebView has no getDisplayMedia, so `ScreenShare` captures
+ * the screen natively and this rebuilds the video track. Offer screen sharing
+ * when this is true, and capture with `captureNativeScreen` instead of
+ * `getDisplayMedia`. Sharing carries on with the app in the background.
+ */
+export function nativeScreenShareAvailable(): boolean {
+  return nativePlatform() === 'android' && !!capacitor()?.Plugins?.ScreenShare && !!trackGenerator();
+}
+
+/**
+ * Opens the system's screen-capture consent and returns a stream with one
+ * video track, or null if the user declined. Use it like `getDisplayMedia`'s
+ * stream: `track.stop()` ends the share, and the track fires `ended` when the
+ * user stops it from the system instead. There is no audio.
+ *
+ * `width`/`height` bound the capture in either orientation; it is never
+ * upscaled. `frameRate` is capped at 30.
+ */
+export async function captureNativeScreen(
+  { width, height, frameRate }: { width: number; height: number; frameRate: number },
+): Promise<MediaStream | null> {
+  const plugin = capacitor()?.Plugins?.ScreenShare;
+  const Generator = trackGenerator();
+  if (!plugin || !Generator) throw new Error('Screen sharing needs a newer Hasht app.');
+
+  const session = crypto.randomUUID();
+  let onPort: (event: MessageEvent) => void = () => {};
+  // The shell posts the port before `start` resolves, so listen first.
+  const portArrived = new Promise<MessagePort>((resolve) => {
+    onPort = (event) => {
+      if (event.data === `hasht-screen-share:${session}` && event.ports[0]) resolve(event.ports[0]);
+    };
+    window.addEventListener('message', onPort);
+  });
+  let port: MessagePort;
+  try {
+    await plugin.start({ session, width, height, frameRate });
+    port = await Promise.race([
+      portArrived,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The screen share did not connect.')), 5000)),
+    ]);
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'CANCELLED') return null;
+    void plugin.stop().catch(() => {});
+    throw error;
+  } finally {
+    window.removeEventListener('message', onPort);
+  }
+
+  const track = new Generator({ kind: 'video' });
+  const writer = track.writable.getWriter();
+  let ended = false;
+  // One frame at a time: decodes finishing out of order would run time backwards.
+  let queue = Promise.resolve();
+  port.onmessage = (event) => {
+    const data = event.data;
+    if (!(data instanceof ArrayBuffer)) return;
+    queue = queue.then(async () => {
+      try {
+        if (ended) return;
+        const bitmap = await createImageBitmap(new Blob([data], { type: 'image/jpeg' }));
+        const frame = new VideoFrame(bitmap, { timestamp: Math.round(performance.now() * 1000) });
+        bitmap.close();
+        // The generator closes frames once written.
+        await writer.write(frame);
+      } catch {
+        // A bad frame is skipped; the next one replaces it.
+      } finally {
+        // Credit for the next frame; the shell drops frames while it waits.
+        port.postMessage('ack');
+      }
+    });
+  };
+
+  let stoppedListener: { remove: () => Promise<void> } | undefined;
+  /** Null if already finished; otherwise settles once the generator is closed. */
+  const finish = (): Promise<void> | null => {
+    if (ended) return null;
+    ended = true;
+    port.onmessage = null;
+    port.close();
+    void stoppedListener?.remove();
+    return writer.close().catch(() => {});
+  };
+  const stopTrack = track.stop.bind(track);
+  // `stop()` is how callers end a share, as with getDisplayMedia.
+  track.stop = () => {
+    stopTrack();
+    if (finish()) void plugin.stop().catch(() => {});
+  };
+  stoppedListener = (await plugin.addListener('stopped', ((data: { session?: string }) => {
+    if (data?.session !== session) return;
+    // Closing the generator ends the track and fires `ended`, like the
+    // browser's "Stop sharing". Fire it ourselves only if that didn't happen.
+    void finish()?.then(() => {
+      if (track.readyState !== 'live') return;
+      stopTrack();
+      track.dispatchEvent(new Event('ended'));
+    });
+  }) as (data: unknown) => void)) as unknown as { remove: () => Promise<void> };
+
+  return new MediaStream([track]);
+}
+
 export type NativeCaptureState = 'active' | 'muted' | 'none';
 
 export interface NativeCaptureStatus {
