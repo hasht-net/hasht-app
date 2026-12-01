@@ -7,6 +7,8 @@
     <string name="call_channel_name">Ongoing calls</string>
     <string name="call_notification_title">Call in progress</string>
     <string name="call_notification_text">Tap to return to the call</string>
+    <string name="screen_notification_title">Sharing your screen</string>
+    <string name="screen_notification_text">Sharing your screen · Tap to return</string>
     <string name="notification_push_recovery">Open Hasht to catch up</string>
     <string name="notification_channel_messages">Messages</string>
     <string name="shortcut_snooze">Snooze notifications</string>

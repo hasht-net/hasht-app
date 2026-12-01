@@ -33,6 +33,10 @@ user-configured instance.
   `CallAudioRoute.java` — Android-only; keeps the mic alive during a
   backgrounded call and moves call audio to headsets that connect mid-call. See
   README, "Calls in the background".
+- `android/.../ScreenSharePlugin.java`, `ScreenCapture.java`
+  (`src/plugins/screenShare.ts`) — Android-only screen sharing, since the
+  WebView has no `getDisplayMedia`; the page side is `captureNativeScreen` in
+  `hashtNative.ts`. Same README section.
 - `ios/App/App/CallCapturePlugin.swift` (`src/plugins/callCapture.ts`) —
   iOS-only; unmutes a call's mic and camera after a phone call or other audio
   interruption. Same README section.
