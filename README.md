@@ -164,9 +164,11 @@ page, which only the page's own origin can receive. The frontend turns these
 back into a video track with `MediaStreamTrackGenerator`, through
 `captureNativeScreen`. While sharing, `OngoingCallService` adds the
 mediaProjection type (Android 14 won't create the projection without it), so
-the share continues while another app is open or the screen is locked. Its
-notification says the screen is being shared. The system's "Stop sharing" ends
-the track as the browser's would. The share has no audio, and frames stop
+the share continues while another app is open. Its notification says the
+screen is being shared. The system's "Stop sharing" ends the track as the
+browser's would. So does locking the phone: Android 15 and later end every
+screen share when a device with a secure lock locks, and the call itself
+carries on. The share has no audio, and frames stop
 coming when the screen doesn't change, so the last one is repeated each second
 for people who join later.
 
