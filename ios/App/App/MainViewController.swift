@@ -24,6 +24,7 @@ class MainViewController: CAPBridgeViewController {
     private let nativePush = NativePushPlugin()
     private let appShortcuts = AppShortcutsPlugin()
     private let callCapture = CallCapturePlugin()
+    private let screenAwake = ScreenAwakePlugin()
     private let shareSessionSync = ShareSessionSync()
     // WKWebView holds its delegates weakly.
     private var linkDelegate: LinkUIDelegate?
@@ -38,6 +39,7 @@ class MainViewController: CAPBridgeViewController {
             let recovery = RecoveryNavigationDelegate(wrapping: original)
             recovery.showRecovery = { [weak self] message in self?.showLoadRecovery(message) }
             recovery.hideRecovery = { [weak self] in self?.hideLoadRecovery() }
+            recovery.pageStarted = { [weak self] in self?.screenAwake.pageStarted() }
             recovery.activeOrigin = { [weak self] in
                 self?.serverConfig.activeServer.flatMap { URL(string: $0.url) }.map(ServerConfigPlugin.originKey)
             }
@@ -54,6 +56,7 @@ class MainViewController: CAPBridgeViewController {
         // After ServerConfig: a cold launch's quick action may switch servers.
         bridge?.registerPluginInstance(appShortcuts)
         bridge?.registerPluginInstance(callCapture)
+        bridge?.registerPluginInstance(screenAwake)
         if let webView = webView, let original = webView.uiDelegate {
             linkDelegate = LinkUIDelegate(wrapping: original, presenter: self)
             linkDelegate?.serverConfig = serverConfig
@@ -289,6 +292,8 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     var activeOrigin: (() -> String?)?
     var showRecovery: ((String) -> Void)?
     var hideRecovery: (() -> Void)?
+    /// A new main-frame document, including reloads and the picker.
+    var pageStarted: (() -> Void)?
 
     init(wrapping original: WKNavigationDelegate) { self.original = original }
 
@@ -326,6 +331,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         original.webView?(webView, didStartProvisionalNavigation: navigation)
+        pageStarted?()
         reset()
         hideRecovery?()
         current = navigation

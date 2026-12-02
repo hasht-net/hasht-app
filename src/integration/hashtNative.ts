@@ -410,6 +410,40 @@ export async function setLinkMode(mode: LinkMode): Promise<void> {
   await capacitor()?.Plugins?.ServerConfig?.setLinkMode({ mode });
 }
 
+export type ScreenAwakeMode = 'system' | 'calls' | 'always';
+
+/**
+ * When the shell keeps the screen on: `system` (the default) leaves it to the
+ * device except during a call with video, `calls` during every call, `always`
+ * while the app is open. Per device. Null where the shell predates it.
+ */
+export async function getScreenAwakeMode(): Promise<ScreenAwakeMode | null> {
+  try {
+    const result = (await capacitor()?.Plugins?.ScreenAwake?.getMode()) as
+      | { mode: ScreenAwakeMode }
+      | undefined;
+    return result?.mode ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setScreenAwakeMode(mode: ScreenAwakeMode): Promise<void> {
+  await capacitor()?.Plugins?.ScreenAwake?.setMode({ mode });
+}
+
+/**
+ * Report whenever the call or its video starts or stops. The shell forgets
+ * both when a new document loads. A no-op on older shells.
+ */
+export async function setScreenAwakeActivity(activity: { call: boolean; video: boolean }): Promise<void> {
+  try {
+    await capacitor()?.Plugins?.ScreenAwake?.setActivity(activity);
+  } catch {
+    // Older shell.
+  }
+}
+
 /**
  * The shell's own version (`2026.10.02-beta.0` on Android; iOS reports the
  * bare store version), for About screens that would otherwise show only the

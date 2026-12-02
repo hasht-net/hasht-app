@@ -196,6 +196,26 @@ of its own, since calls run in the page.
 Background microphone, interruption recovery and background screen sharing
 still need device verification.
 
+### Keeping the screen on
+
+`ScreenAwake` decides when the screen stays on while the app is in front.
+The frontend reports whether it is in a call and whether anyone in it has
+video on, and offers the per-device setting:
+
+- **Device default** (`system`): the screen dims and locks on the system
+  timeout, so iOS Attention Aware Features and Android's screen attention keep
+  working, except during a call with video, which stays on like FaceTime or
+  Meet. Voice-only calls follow the system, like the Phone app. Video
+  attachments playing outside a call are left to the webview's own media
+  handling.
+- **During calls** (`calls`): on for the whole of any call.
+- **Always** (`always`): on whenever the app is open.
+
+iOS sets `isIdleTimerDisabled`; Android sets `FLAG_KEEP_SCREEN_ON` on the
+window, which needs no permission and lapses when the app leaves the screen.
+A new document clears the reported call, so a reload or server switch can't
+hold the screen on.
+
 ### Home-screen quick actions
 
 Long-press the app icon for three recent conversations and, while signed in, "Snooze
