@@ -202,7 +202,7 @@ still need device verification.
 The frontend reports whether it is in a call and whether anyone in it has
 video on, and offers the per-device setting:
 
-- **Device default** (`system`): the screen dims and locks on the system
+- **System default** (`system`): the screen dims and locks on the system
   timeout, so iOS Attention Aware Features and Android's screen attention keep
   working, except during a call with video, which stays on like FaceTime or
   Meet. Voice-only calls follow the system, like the Phone app. Video
