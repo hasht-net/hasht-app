@@ -40,6 +40,10 @@ user-configured instance.
 - `ios/App/App/CallCapturePlugin.swift` (`src/plugins/callCapture.ts`) —
   iOS-only; unmutes a call's mic and camera after a phone call or other audio
   interruption. Same README section.
+- `ScreenAwake` — keeps the screen on during calls with video, or per the
+  device setting. `src/plugins/screenAwake.ts`; iOS `App/ScreenAwakePlugin.swift`
+  (reset from `MainViewController` on each page load); Android
+  `ScreenAwakePlugin`. See README, "Keeping the screen on".
 - `android/.../NativeSpeechPlugin.java` — Android-only TextToSpeech, since the
   WebView has no `speechSynthesis`. iOS uses WKWebView's own.
 - `ShareTarget` — the system share sheet target. `src/plugins/shareTarget.ts`;
