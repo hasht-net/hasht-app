@@ -199,13 +199,15 @@ still need device verification.
 ### Keeping the screen on
 
 `ScreenAwake` decides when the screen stays on while the app is in front.
-The frontend reports whether it is in a call and whether anyone in it has
-video on, and offers the per-device setting:
+The frontend reports whether it is in a call and whether that call's video
+is on screen (the call view open, with anyone's camera or screen share on),
+and offers the per-device setting:
 
 - **System default** (`system`): the screen dims and locks on the system
   timeout, so iOS Attention Aware Features and Android's screen attention keep
-  working, except during a call with video, which stays on like FaceTime or
-  Meet. Voice-only calls follow the system, like the Phone app. Video
+  working, except while a call's video is on screen, which stays on like
+  FaceTime or Meet. A minimised call, voice-only or not, follows the system,
+  like the Phone app. Video
   attachments playing outside a call are left to the webview's own media
   handling.
 - **During calls** (`calls`): on for the whole of any call.
@@ -213,8 +215,9 @@ video on, and offers the per-device setting:
 
 iOS sets `isIdleTimerDisabled`; Android sets `FLAG_KEEP_SCREEN_ON` on the
 window, which needs no permission and lapses when the app leaves the screen.
-A new document clears the reported call, so a reload or server switch can't
-hold the screen on.
+A new document clears the reported call when it commits, so a reload or
+server switch can't hold the screen on, and a reload that fails leaves the
+old page's call in place.
 
 ### Home-screen quick actions
 

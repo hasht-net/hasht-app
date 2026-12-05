@@ -5,14 +5,15 @@ import UIKit
 ///
 /// The default leaves the idle timer to iOS, so the screen dims and locks
 /// on the user's Auto-Lock setting and Attention Aware Features keep it on
-/// while someone is looking at it. The one exception is a call with video,
-/// which stays on the way FaceTime does. `calls` keeps it on for voice calls
+/// while someone is looking at it. The one exception is a call's video on
+/// screen, which stays on the way FaceTime does. `calls` keeps it on for voice calls
 /// too, and `always` for as long as the app is open. The choice is per
 /// device, shared by every saved server.
 ///
 /// The page reports whether it is in a call; this only decides. A new
 /// document starts with no call, so a reload or server switch can't leave
-/// the screen held on.
+/// the screen held on, while a reload that fails leaves the old page's call
+/// in place.
 @objc(ScreenAwakePlugin)
 public class ScreenAwakePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "ScreenAwakePlugin"
@@ -61,7 +62,7 @@ public class ScreenAwakePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// `call`: the page is in a call. `video`: someone in it has video on.
+    /// `call`: the page is in a call. `video`: that call's video is on screen.
     @objc func setActivity(_ call: CAPPluginCall) {
         let inCall = call.getBool("call") ?? false
         let video = inCall && (call.getBool("video") ?? false)
@@ -73,8 +74,8 @@ public class ScreenAwakePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// The webview started loading a new document. Main thread.
-    func pageStarted() {
+    /// A new document replaced the page. Main thread.
+    func pageCommitted() {
         inCall = false
         videoInCall = false
         apply()

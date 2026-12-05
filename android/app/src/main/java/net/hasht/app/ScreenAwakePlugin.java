@@ -2,6 +2,8 @@ package net.hasht.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.WindowManager;
 import android.webkit.WebView;
 
@@ -78,7 +80,7 @@ public class ScreenAwakePlugin extends Plugin {
         });
     }
 
-    /** {@code call}: the page is in a call. {@code video}: someone in it has video on. */
+    /** {@code call}: the page is in a call. {@code video}: that call's video is on screen. */
     @PluginMethod
     public void setActivity(PluginCall call) {
         boolean active = call.getBoolean("call", false);
@@ -92,10 +94,7 @@ public class ScreenAwakePlugin extends Plugin {
     }
 
     private void onUiThread(Runnable work) {
-        Activity activity = getActivity();
-        // Without an activity there is no window to change, only a call to settle.
-        if (activity != null) activity.runOnUiThread(work);
-        else work.run();
+        new Handler(Looper.getMainLooper()).post(work);
     }
 
     private void apply() {

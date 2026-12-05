@@ -39,7 +39,7 @@ class MainViewController: CAPBridgeViewController {
             let recovery = RecoveryNavigationDelegate(wrapping: original)
             recovery.showRecovery = { [weak self] message in self?.showLoadRecovery(message) }
             recovery.hideRecovery = { [weak self] in self?.hideLoadRecovery() }
-            recovery.pageStarted = { [weak self] in self?.screenAwake.pageStarted() }
+            recovery.pageCommitted = { [weak self] in self?.screenAwake.pageCommitted() }
             recovery.activeOrigin = { [weak self] in
                 self?.serverConfig.activeServer.flatMap { URL(string: $0.url) }.map(ServerConfigPlugin.originKey)
             }
@@ -292,8 +292,9 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     var activeOrigin: (() -> String?)?
     var showRecovery: ((String) -> Void)?
     var hideRecovery: (() -> Void)?
-    /// A new main-frame document, including reloads and the picker.
-    var pageStarted: (() -> Void)?
+    /// A new main-frame document replaced the old one, including reloads and
+    /// the picker. Not called for a load that fails or a same-page navigation.
+    var pageCommitted: (() -> Void)?
 
     init(wrapping original: WKNavigationDelegate) { self.original = original }
 
@@ -331,7 +332,6 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         original.webView?(webView, didStartProvisionalNavigation: navigation)
-        pageStarted?()
         reset()
         hideRecovery?()
         current = navigation
@@ -346,6 +346,11 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         }
         watchdog = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        original.webView?(webView, didCommit: navigation)
+        pageCommitted?()
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {

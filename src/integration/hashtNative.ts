@@ -414,8 +414,8 @@ export type ScreenAwakeMode = 'system' | 'calls' | 'always';
 
 /**
  * When the shell keeps the screen on: `system` (the default) leaves it to the
- * device except during a call with video, `calls` during every call, `always`
- * while the app is open. Per device. Null where the shell predates it.
+ * device except while a call's video is on screen, `calls` during every call,
+ * `always` while the app is open. Per device. Null where the shell predates it.
  */
 export async function getScreenAwakeMode(): Promise<ScreenAwakeMode | null> {
   try {
@@ -433,8 +433,9 @@ export async function setScreenAwakeMode(mode: ScreenAwakeMode): Promise<void> {
 }
 
 /**
- * Report whenever the call or its video starts or stops. The shell forgets
- * both when a new document loads. A no-op on older shells.
+ * Report whenever the call starts or stops, or its video (anyone's camera or
+ * screen share, with the call view open) comes on or leaves the screen. The
+ * shell forgets both when a new document commits. A no-op on older shells.
  */
 export async function setScreenAwakeActivity(activity: { call: boolean; video: boolean }): Promise<void> {
   try {
