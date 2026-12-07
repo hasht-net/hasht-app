@@ -371,7 +371,7 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      # Same shared step as the Android job; Capacitor 8 on iOS is SPM, so
+      # Same shared step as the Android job; Capacitor on iOS is SPM, so
       # there is no pod install to follow it.
       - name: "Build Web Assets"
         if: ${{ steps.signing.outputs.ready == 'true' }}
