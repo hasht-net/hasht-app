@@ -38,6 +38,10 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
 
     /// Pending `apnsToken()` calls; touched on the main queue only.
     private var tokenWaiters: [UUID: (Result<String, Error>) -> Void] = [:]
+    static var launchResponse: UNNotificationResponse?
+    private var pendingResponse: UNNotificationResponse?
+    private var handledResponse: (id: String, date: Date)?
+    private var registrationTasks: [String: Task<PushRegistration, Error>] = [:]
 
     private var serverConfig: ServerConfigPlugin? {
         bridge?.plugin(withName: "ServerConfig") as? ServerConfigPlugin
@@ -50,6 +54,13 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
                            name: .capacitorDidRegisterForRemoteNotifications, object: nil)
         center.addObserver(self, selector: #selector(didFailToRegister(_:)),
                            name: .capacitorDidFailToRegisterForRemoteNotifications, object: nil)
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification] {
+            center.addObserver(self, selector: #selector(retryPendingResponse), name: name, object: nil)
+        }
+        if let response = Self.launchResponse {
+            Self.launchResponse = nil
+            didReceive(response: response)
+        }
         // APNs may rotate the token between launches; asking every launch is
         // how a new one reaches `didRegister`, which forwards it to the relay.
         if !PushKeychain.load().isEmpty {
@@ -169,11 +180,15 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
 
     /// Drops this instance's registration: relay row, keys and its delivered
     /// notifications. Called on sign-out as well as from the page.
+    @MainActor
     func unregister(origin: String) async {
-        var regs = PushKeychain.load()
+        // Finish any in-flight registration before removing it, so a delayed
+        // relay response cannot resurrect keys after sign-out.
+        if let task = registrationTasks[origin] { _ = try? await task.value }
+        guard var regs = try? PushKeychain.loadAvailable() else { return }
         let gone = regs.filter { $0.key == origin }
         regs.removeAll { $0.key == origin }
-        PushKeychain.save(regs)
+        guard PushKeychain.save(regs) else { return }
         try? PushReadState.required().forget(account: origin)
         for reg in gone {
             _ = try? await relayRequest("DELETE", "\(reg.relayUrl)/v1/register/\(reg.id)", body: nil)
@@ -253,7 +268,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     /// Mirrors the web service worker: no banner for the instance on screen,
     /// whose page already shows the message. Another instance's still shows.
     public func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
-        let info = notification.request.content.userInfo
+        let info = PushMessage.notificationInfo(notification.request.content.userInfo, registrations: PushKeychain.load())
         if Self.covered(info) { return [] }
         let origin = info["accountKey"] as? String ?? info["origin"] as? String
         if UIApplication.shared.applicationState == .active, origin != nil, origin == activeOrigin() {
@@ -264,9 +279,27 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     }
 
     public func didReceive(response: UNNotificationResponse) {
-        let info = response.notification.request.content.userInfo
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        DispatchQueue.main.async {
+            self.pendingResponse = response
+            self.retryPendingResponse()
+        }
+    }
+
+    @objc private func retryPendingResponse() {
+        guard let response = pendingResponse,
+              ShareSession.removedAccounts() != nil,
+              let registrations = try? PushKeychain.loadAvailable() else { return }
+        pendingResponse = nil
+        let identifier = response.notification.request.identifier
+        let date = response.notification.date
+        guard handledResponse?.id != identifier || handledResponse?.date != date else { return }
+        handledResponse = (identifier, date)
+        let info = PushMessage.notificationInfo(response.notification.request.content.userInfo, registrations: registrations)
         guard let origin = info["accountKey"] as? String ?? info["origin"] as? String,
-              let url = info["url"] as? String
+              let url = info["url"] as? String,
+              let servers = serverConfig,
+              let id = servers.serverId(forPushKey: origin)
         else { return }
 
         if origin == activeOrigin() {
@@ -276,8 +309,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
             let path = url.hasPrefix(backend) ? String(url.dropFirst(backend.count)) : url
             notifyListeners("notificationTapped", data: ["url": path.isEmpty ? "/" : path],
                             retainUntilConsumed: true)
-        } else if let servers = serverConfig,
-                  let id = servers.serverId(forPushKey: origin) {
+        } else {
             // Another instance: switch to it, straight to the message.
             servers.activate(id, loading: url)
         }
@@ -348,9 +380,21 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     /// refreshed with the current token; if the relay has forgotten it (pruned,
     /// or its token died) a new one replaces it, and the page re-subscribes
     /// with the new endpoint.
+    @MainActor
     private func registration(origin: String, backendOrigin: String, relay: String, token: String) async throws -> PushRegistration {
+        if let task = registrationTasks[origin] { return try await task.value }
+        let task = Task {
+            try await createRegistration(origin: origin, backendOrigin: backendOrigin, relay: relay, token: token)
+        }
+        registrationTasks[origin] = task
+        defer { registrationTasks[origin] = nil }
+        return try await task.value
+    }
+
+    @MainActor
+    private func createRegistration(origin: String, backendOrigin: String, relay: String, token: String) async throws -> PushRegistration {
         let relay = relay.hasSuffix("/") ? String(relay.dropLast()) : relay
-        var regs = PushKeychain.load()
+        var regs = try PushKeychain.loadAvailable()
 
         if let existing = regs.first(where: { $0.key == origin }) {
             if existing.relayUrl == relay {
@@ -377,7 +421,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
             origin: backendOrigin, relayUrl: relay, id: id, endpoint: endpoint,
             privateKey: P256.KeyAgreement.PrivateKey().rawRepresentation, auth: auth,
             accountKey: origin == backendOrigin ? nil : origin)
-        regs = PushKeychain.load()
+        regs = try PushKeychain.loadAvailable()
         regs.removeAll { $0.key == origin }
         regs.append(reg)
         guard PushKeychain.save(regs) else { throw URLError(.cannotCreateFile) }

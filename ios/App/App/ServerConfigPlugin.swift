@@ -94,6 +94,8 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private var accountScript: WKUserScript?
+    private var awaitingSavedServer = false
+    private var pendingLink: DeepLinks.Target?
 
     private var activeId: String? {
         get { UserDefaults.standard.string(forKey: Self.activeKey) }
@@ -116,8 +118,23 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         for name in [Notification.Name.capacitorOpenURL, .capacitorOpenUniversalLink, .hashtRouteLink] {
             NotificationCenter.default.addObserver(self, selector: #selector(linkOpened(_:)), name: name, object: nil)
         }
-        guard let active = servers.first(where: { $0.id == activeId }) else { return }
-        load(active.url)
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(restoreSavedServer), name: name, object: nil)
+        }
+        awaitingSavedServer = true
+        restoreSavedServer()
+    }
+
+    @objc private func restoreSavedServer() {
+        guard removedAccounts != nil else { return }
+        if awaitingSavedServer {
+            awaitingSavedServer = false
+            if let active = servers.first(where: { $0.id == activeId }) { load(active.url) }
+        }
+        if let target = pendingLink {
+            pendingLink = nil
+            route(target)
+        }
     }
 
     /// Confirms an origin is a Hasht instance and reports its name.
@@ -315,6 +332,10 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func list(_ call: CAPPluginCall) {
+        guard removedAccounts != nil else {
+            call.reject("Unlock your device to access saved servers.")
+            return
+        }
         call.resolve([
             "servers": servers.map {
                 ["id": $0.id, "url": $0.url, "name": $0.name,
@@ -355,6 +376,10 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func add(_ call: CAPPluginCall) {
+        guard removedAccounts != nil else {
+            call.reject("Unlock your device to access saved servers.")
+            return
+        }
         attachmentGeneration.invalidate()
         guard let raw = call.getString("url"),
               let url = URL(string: raw),
@@ -590,6 +615,10 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func route(_ target: DeepLinks.Target) {
+        guard removedAccounts != nil else {
+            pendingLink = target
+            return
+        }
         let entries = servers.map { DeepLinks.Entry(id: $0.id, url: $0.url) }
         switch DeepLinks.decide(target, entries: entries, defaultId: defaultId) {
         case .open(let id):
@@ -645,6 +674,20 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let base = URL(string: target.origin) else { return }
         fetchName(base: base) { name in
             DispatchQueue.main.async {
+                guard self.removedAccounts != nil else {
+                    self.pendingLink = target
+                    return
+                }
+                // A second link can finish its name lookup after the first
+                // already added the origin. Resolve again before appending.
+                let entries = self.servers.map { DeepLinks.Entry(id: $0.id, url: $0.url) }
+                switch DeepLinks.decide(target, entries: entries, defaultId: self.defaultId) {
+                case .open, .choose:
+                    self.route(target)
+                    return
+                case .addHosted, .confirmAdd:
+                    break
+                }
                 let id = self.addServer(url: target.origin, name: name ?? base.host ?? "Hasht")
                 self.activate(id, loading: target.url.absoluteString)
             }

@@ -38,7 +38,7 @@ struct ShareSession: Codable, Equatable {
         let entries = previous + [entry]
         guard let data = try? JSONEncoder().encode(entries) else { return false }
         let attributes: [String: Any] = [kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let status = SecItemUpdate(removedQuery as CFDictionary, attributes as CFDictionary)
         if status == errSecSuccess { return true }
         guard status == errSecItemNotFound else { return false }
