@@ -8,6 +8,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let windowScene = scene as? UIWindowScene else { return }
         // Before the bridge loads its plugins, which read it.
         AppShortcutsPlugin.launchItem = connectionOptions.shortcutItem
+        NativePushPlugin.launchResponse = connectionOptions.notificationResponse
 
         window = UIWindow(windowScene: windowScene)
         window?.rootViewController = MainViewController()

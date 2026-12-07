@@ -95,7 +95,11 @@ struct PushMessage {
     var key: String { accountKey ?? origin }
 
     var absoluteURL: String? {
-        path.map { $0.hasPrefix("/") ? origin + $0 : $0 }
+        guard let path, let base = URL(string: origin),
+              let url = URL(string: path, relativeTo: base)?.absoluteURL,
+              url.scheme == base.scheme, url.host == base.host, url.port == base.port,
+              url.user == nil, url.password == nil else { return nil }
+        return url.absoluteString
     }
 
     /// Only a path on the sending instance; the extension never fetches
@@ -136,6 +140,13 @@ struct PushMessage {
         if let created = created { info["created"] = created }
         return info
     }
+
+    /// The extension can be skipped or time out. Retry its encrypted payload
+    /// when the user opens the alert, without guessing an account from a URL.
+    static func notificationInfo(_ info: [AnyHashable: Any], registrations: [PushRegistration]) -> [AnyHashable: Any] {
+        guard let enc = info["enc"] as? String else { return info }
+        return open(enc: enc, registrations: registrations)?.userInfo ?? [:]
+    }
 }
 
 /// Registrations live in the Keychain, in the App Group's access group, so
@@ -156,25 +167,33 @@ enum PushKeychain {
     }
 
     static func load() -> [PushRegistration] {
+        (try? loadAvailable()) ?? []
+    }
+
+    /// Writers must distinguish inaccessible keys from an empty installation.
+    static func loadAvailable() throws -> [PushRegistration] {
         var q = query
         q[kSecReturnData as String] = true
         var item: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data,
-              let regs = try? JSONDecoder().decode([PushRegistration].self, from: data)
-        else { return [] }
-        return regs
+        let status = SecItemCopyMatching(q as CFDictionary, &item)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let data = item as? Data else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        return try JSONDecoder().decode([PushRegistration].self, from: data)
     }
 
     @discardableResult
     static func save(_ regs: [PushRegistration]) -> Bool {
-        SecItemDelete(query as CFDictionary)
-        guard !regs.isEmpty else { return true }
         guard let data = try? JSONEncoder().encode(regs) else { return false }
-        var q = query
-        q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(q as CFDictionary, nil)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+        }
         if status != errSecSuccess {
             NSLog("NativePush: keychain save failed (\(status))")
         }

@@ -82,4 +82,22 @@ oldRegistration.removeValue(forKey: "accountKey")
 let restored = try! JSONDecoder().decode(PushRegistration.self, from: JSONSerialization.data(withJSONObject: oldRegistration))
 check(restored.key == restored.origin, "old registrations retain origin routing")
 
+let fallback: [AnyHashable: Any] = [
+    "aps": ["alert": ["title": "Hasht", "body": "New message"]],
+    "enc": enc
+]
+let recovered = PushMessage.notificationInfo(fallback, registrations: [accountA, accountB])
+check(recovered["accountKey"] as? String == "entry-b", "placeholder tap recovers the exact saved account")
+check(recovered["url"] as? String == "https://same.test/channels/1/2", "placeholder tap recovers its message")
+check(PushMessage.notificationInfo(fallback, registrations: []).isEmpty, "missing keys never guess a backend")
+check(PushMessage.notificationInfo(["enc": "bad", "origin": "https://same.test", "url": "/"], registrations: regs).isEmpty,
+      "failed decryption never trusts unencrypted routing")
+let decrypted = PushMessage.notificationInfo(duplicate!.userInfo, registrations: [])
+check(decrypted["accountKey"] as? String == "entry-b", "already decrypted alerts keep account routing")
+for destination in ["https://evil.test/x", "//evil.test/x", "https://same.test.evil.test/x", "https://user@same.test/x"] {
+    let payload = try! JSONSerialization.data(withJSONObject: ["url": destination])
+    let note = PushMessage.open(enc: encrypt(payload, to: b.publicKey, auth: auth).base64URL, registrations: [accountB])
+    check(note?.absoluteURL == nil, "push cannot navigate outside its account: \(destination)")
+}
+
 print("ok")

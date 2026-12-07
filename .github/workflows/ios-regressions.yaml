@@ -1,0 +1,21 @@
+name: iOS regressions
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  native-regressions:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push decryption, notification routing, and read state
+        run: scripts/test-webpush-ios.sh
+      - name: Saved-account links
+        run: scripts/test-deeplinks-ios.sh
+      - name: Share sessions
+        run: scripts/test-share-ios.sh
