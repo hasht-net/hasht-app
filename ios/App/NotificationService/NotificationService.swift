@@ -1,4 +1,6 @@
 import UserNotifications
+import Security
+import os
 
 /// Decrypts each alert push and replaces the relay's placeholder text.
 ///
@@ -7,8 +9,10 @@ import UserNotifications
 /// or runs out of time, the placeholder ("Hasht — New message") is shown.
 /// A message's image comes straight from the instance, by signed URL.
 class NotificationService: UNNotificationServiceExtension {
-    private var contentHandler: ((UNNotificationContent) -> Void)?
-    private var bestAttempt: UNMutableNotificationContent?
+    private let stateLock = NSLock()
+    private var delivery: NotificationDelivery<UNMutableNotificationContent>?
+    private static let logger = Logger(subsystem: "net.hasht.app", category: "NotificationDelivery")
+    private static let work = DispatchQueue(label: "net.hasht.app.notification-work")
 
     override func didReceive(
         _ request: UNNotificationRequest,
@@ -18,66 +22,109 @@ class NotificationService: UNNotificationServiceExtension {
             contentHandler(request.content)
             return
         }
-        self.contentHandler = contentHandler
-        bestAttempt = content
+        // A hash correlates extension attempts without logging account IDs,
+        // ciphertext, message text, tokens, or signed attachment URLs.
+        let trace = request.identifier
+        let started = ProcessInfo.processInfo.systemUptime
+        let delivery = NotificationDelivery(content: content) { content, reason in
+            let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+            Self.logger.info("push \(trace, privacy: .private(mask: .hash)) finished \(reason, privacy: .public) in \(elapsed)ms")
+            contentHandler(content)
+        }
+        stateLock.lock()
+        self.delivery = delivery
+        stateLock.unlock()
+        Self.logger.info("push \(trace, privacy: .private(mask: .hash)) started")
+        let enc = content.userInfo["enc"] as? String
+        Self.work.async { self.decrypt(enc, delivery: delivery, trace: trace, attempt: 0) }
+    }
 
-        var imageURL: URL?
-        if let enc = content.userInfo["enc"] as? String,
-           let message = PushMessage.open(enc: enc, registrations: PushKeychain.load()) {
-            imageURL = message.imageURL
+    private func decrypt(_ enc: String?, delivery: NotificationDelivery<UNMutableNotificationContent>, trace: String, attempt: Int) {
+        guard delivery.pending else { return }
+        guard let enc else { return delivery.finish("missing-ciphertext") }
+        let registrations: [PushRegistration]
+        do {
+            registrations = try PushKeychain.loadAvailable()
+        } catch {
+            let status = (error as NSError).code
+            Self.logger.notice("push \(trace, privacy: .private(mask: .hash)) keychain status \(status), attempt \(attempt)")
+            // Never wait for an unlock indefinitely. Only transient access
+            // failures get two retries, within half a second.
+            if (error as NSError).domain == NSOSStatusErrorDomain,
+               (status == Int(errSecInteractionNotAllowed) || status == Int(errSecNotAvailable)), attempt < 2 {
+                let retry = DispatchWorkItem { self.decrypt(enc, delivery: delivery, trace: trace, attempt: attempt + 1) }
+                delivery.onFinish { retry.cancel() }
+                Self.work.asyncAfter(deadline: .now() + 0.25, execute: retry)
+                return
+            }
+            return delivery.finish("keychain-unavailable")
+        }
+        guard let message = PushMessage.open(enc: enc, registrations: registrations) else {
+            return delivery.finish(registrations.isEmpty ? "missing-keys" : "decrypt-failed")
+        }
+        Self.logger.info("push \(trace, privacy: .private(mask: .hash)) decrypted")
+        // Disk access stays outside the delivery lock so OS expiry can always
+        // hand off the best available text promptly.
+        delivery.update { content in
             if let title = message.title { content.title = title }
             if let body = message.body { content.body = body }
-            if let tag = message.tag { content.threadIdentifier = message.key + " " + (tag.components(separatedBy: "/message:").first ?? tag) }
             content.userInfo = message.userInfo
-            let covered = (try? PushReadState.shared?.suppresses(account: message.key, tag: message.tag,
-                ids: message.ids, created: message.created)) ?? false
-            if message.kind == "catch_up" || covered {
+            if let tag = message.tag { content.threadIdentifier = message.key + " " + (tag.components(separatedBy: "/message:").first ?? tag) }
+            if message.kind == "catch_up" || message.kind == "update" {
                 content.sound = nil
                 if #available(iOSApplicationExtension 15.0, *) { content.interruptionLevel = .passive }
             }
-            // Without Apple's filtering entitlement an NSE cannot discard its own
-            // alert. Persisted reads still suppress foreground alerts and make a
-            // delayed covered background alert quiet; the next repair removes it.
-            let center = UNUserNotificationCenter.current()
-            center.getDeliveredNotifications { delivered in
-                let snapshot = try? PushReadState.shared?.snapshot(account: message.key)
-                let ids = delivered.filter { note in
-                    let info = note.request.content.userInfo
-                    guard (info["accountKey"] as? String ?? info["origin"] as? String) == message.key else { return false }
-                    return snapshot?.suppresses(tag: info["tag"] as? String,
-                        ids: info["ids"] as? [String] ?? [], created: info["created"] as? Double) ?? false
-                }.map { $0.request.identifier }
-                center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+        let covered = (try? PushReadState.shared?.suppresses(account: message.key, tag: message.tag,
+            ids: message.ids, created: message.created)) ?? false
+        delivery.update { content in
+            if covered {
+                content.sound = nil
+                if #available(iOSApplicationExtension 15.0, *) { content.interruptionLevel = .passive }
             }
         }
-        guard let url = imageURL else { return deliver() }
-        // If the download outlives the extension's budget, the text goes out
-        // without it from serviceExtensionTimeWillExpire.
-        Self.attachment(from: url) { attachment in
-            DispatchQueue.main.async {
-                if let attachment = attachment { self.bestAttempt?.attachments = [attachment] }
-                self.deliver()
+        guard delivery.pending else { return }
+        // Without Apple's filtering entitlement an NSE cannot discard its own
+        // alert. Persisted reads still suppress foreground alerts and make a
+        // delayed covered background alert quiet; the next repair removes it.
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let snapshot = try? PushReadState.shared?.snapshot(account: message.key)
+            let ids = delivered.filter { note in
+                let info = note.request.content.userInfo
+                guard (info["accountKey"] as? String ?? info["origin"] as? String) == message.key else { return false }
+                return snapshot?.suppresses(tag: info["tag"] as? String,
+                    ids: info["ids"] as? [String] ?? [], created: info["created"] as? Double) ?? false
+            }.map { $0.request.identifier }
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+        guard let url = message.imageURL else { return delivery.finish("text") }
+        // Optional media must not hold readable text for the OS's ~30s budget.
+        let deadline = DispatchWorkItem { delivery.finish("image-deadline") }
+        delivery.onFinish { deadline.cancel() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: deadline)
+        let task = Self.attachment(from: url) { attachment in
+            delivery.finish(attachment == nil ? "image-failed" : "image") { content in
+                if let attachment { content.attachments = [attachment] }
             }
         }
+        delivery.onFinish { task.cancel() }
+        task.resume()
     }
 
     override func serviceExtensionTimeWillExpire() {
-        deliver()
-    }
-
-    /// Hands the content over at most once: the download and the time limit
-    /// both end here.
-    private func deliver() {
-        if let contentHandler = contentHandler, let bestAttempt = bestAttempt {
-            self.contentHandler = nil
-            contentHandler(bestAttempt)
-        }
+        stateLock.lock()
+        let delivery = self.delivery
+        stateLock.unlock()
+        delivery?.finish("os-expiry")
     }
 
     /// The URL is signed, so the download needs no session.
-    private static func attachment(from url: URL, completion: @escaping (UNNotificationAttachment?) -> Void) {
+    private static func attachment(from url: URL, completion: @escaping (UNNotificationAttachment?) -> Void) -> URLSessionDownloadTask {
         let extensions = ["image/jpeg": "jpg", "image/png": "png", "image/gif": "gif"]
-        URLSession.shared.downloadTask(with: url) { location, response, _ in
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 2
+        return URLSession.shared.downloadTask(with: request) { location, response, _ in
             guard let location = location,
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let ext = extensions[http.mimeType ?? ""]
@@ -91,6 +138,6 @@ class NotificationService: UNNotificationServiceExtension {
             } catch {
                 completion(nil)
             }
-        }.resume()
+        }
     }
 }

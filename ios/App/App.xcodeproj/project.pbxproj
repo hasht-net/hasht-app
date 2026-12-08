@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A859F28B8C684D23A8100002 /* NotificationDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A859F28B8C684D23A8100001 /* NotificationDelivery.swift */; };
 		7C5E0000000000000000B001 /* PushReadState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5E0000000000000000A001 /* PushReadState.swift */; };
 		7C5E0000000000000000B002 /* PushReadState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5E0000000000000000A001 /* PushReadState.swift */; };
 		2FAD9763203C412B000D30F8 /* config.xml in Resources */ = {isa = PBXBuildFile; fileRef = 2FAD9762203C412B000D30F8 /* config.xml */; };
@@ -74,6 +75,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A859F28B8C684D23A8100001 /* NotificationDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationDelivery.swift; sourceTree = "<group>"; };
 		7C5E0000000000000000A001 /* PushReadState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushReadState.swift; sourceTree = "<group>"; };
 		2FAD9762203C412B000D30F8 /* config.xml */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = config.xml; sourceTree = "<group>"; };
 		50379B222058CBB4000EE86E /* capacitor.config.json */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.json; path = capacitor.config.json; sourceTree = "<group>"; };
@@ -193,6 +195,7 @@
 			children = (
 				7A5E0000000000000000A001 /* WebPush.swift */,
 				7C5E0000000000000000A001 /* PushReadState.swift */,
+				A859F28B8C684D23A8100001 /* NotificationDelivery.swift */,
 				7B5E0000000000000000A006 /* ShareSession.swift */,
 			);
 			path = Shared;
@@ -384,6 +387,7 @@
 				7A5E0000000000000000B004 /* NotificationService.swift in Sources */,
 				7A5E0000000000000000B002 /* WebPush.swift in Sources */,
 				7C5E0000000000000000B002 /* PushReadState.swift in Sources */,
+				A859F28B8C684D23A8100002 /* NotificationDelivery.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
