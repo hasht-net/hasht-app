@@ -20,6 +20,9 @@ final class PushRelay {
     private PushRelay() {}
 
     private static final Object storageLock = new Object();
+    private static final Object deleteLock = new Object();
+    private static final String DELETES_PREFS = "hasht_push_relay_deletes";
+    private static final String DELETES_KEY = "pending";
     private static final java.util.Map<String, Long> generations = new java.util.HashMap<>();
 
     private static final class Response {
@@ -62,7 +65,7 @@ final class PushRelay {
                 // Only a missing row justifies replacing its endpoint and keys.
                 if (r.status != 404) throw new IllegalStateException("relay answered " + r.status);
             } else {
-                quietly("DELETE", existing.relayUrl + "/v1/register/" + existing.id);
+                delete(context, existing.relayUrl + "/v1/register/" + existing.id);
             }
         }
         synchronized (storageLock) { requireCurrent(origin, generation); }
@@ -87,13 +90,13 @@ final class PushRelay {
                     regs.add(reg);
                     PushStore.save(context, regs);
                 } catch (PushStore.UnreadableException | IllegalStateException failure) {
-                    quietly("DELETE", base + "/v1/register/" + reg.id);
+                    delete(context, base + "/v1/register/" + reg.id);
                     throw failure;
                 }
             }
         }
         if (cancelled) {
-            quietly("DELETE", base + "/v1/register/" + reg.id);
+            delete(context, base + "/v1/register/" + reg.id);
             throw new IllegalStateException("push registration was cancelled");
         }
         return reg;
@@ -124,10 +127,49 @@ final class PushRelay {
         }
     }
 
-    static void deleteRegistrations(List<PushStore.Registration> registrations) {
+    static void deleteRegistrations(Context context, List<PushStore.Registration> registrations) {
         for (PushStore.Registration reg : registrations) {
-            quietly("DELETE", reg.relayUrl + "/v1/register/" + reg.id);
+            delete(context, reg.relayUrl + "/v1/register/" + reg.id);
         }
+    }
+
+    /**
+     * A relay row whose keys are gone keeps delivering pushes nothing can
+     * decrypt. So a delete is kept until the relay confirms it, and retried on
+     * later launches.
+     */
+    private static void delete(Context context, String url) {
+        synchronized (deleteLock) {
+            java.util.Set<String> pending = new java.util.HashSet<>(pendingDeletes(context));
+            pending.add(url);
+            deletePrefs(context).edit().putStringSet(DELETES_KEY, pending).commit();
+        }
+        flushDeletes(context);
+    }
+
+    static void flushDeletes(Context context) {
+        java.util.Set<String> pending;
+        synchronized (deleteLock) { pending = new java.util.HashSet<>(pendingDeletes(context)); }
+        for (String url : pending) {
+            try {
+                if (request("DELETE", url, null).status != 204) continue;
+            } catch (Exception e) {
+                continue;
+            }
+            synchronized (deleteLock) {
+                java.util.Set<String> left = new java.util.HashSet<>(pendingDeletes(context));
+                left.remove(url);
+                deletePrefs(context).edit().putStringSet(DELETES_KEY, left).commit();
+            }
+        }
+    }
+
+    private static java.util.Set<String> pendingDeletes(Context context) {
+        return deletePrefs(context).getStringSet(DELETES_KEY, java.util.Collections.emptySet());
+    }
+
+    private static android.content.SharedPreferences deletePrefs(Context context) {
+        return context.getSharedPreferences(DELETES_PREFS, Context.MODE_PRIVATE);
     }
 
     /** Points every registration at a rotated FCM token. */
@@ -166,14 +208,6 @@ final class PushRelay {
             return info.versionName + "+" + code;
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             return "unknown";
-        }
-    }
-
-    private static void quietly(String method, String url) {
-        try {
-            request(method, url, null);
-        } catch (Exception e) {
-            // Best effort: the relay prunes what it never delivers to.
         }
     }
 
