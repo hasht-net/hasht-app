@@ -105,7 +105,14 @@ public class AppShortcutsPlugin extends Plugin {
         String after = activeId(getContext());
         if (after == null || !after.equals(before)) {
             // The bridge is bound to the old origin; rebuild it on the new one.
-            getActivity().runOnUiThread(() -> getActivity().recreate());
+            CallGuard.confirmLeave(getActivity(), ServerConfigPlugin.serverName(getContext(), after),
+                () -> getActivity().recreate(),
+                () -> {
+                    pendingEntry = null;
+                    pendingConversation = null;
+                    pendingSnooze = false;
+                    if (before != null) ServerConfigPlugin.activate(getContext(), before);
+                });
         } else {
             // Retained: a page still loading gets it once it listens.
             notifyListeners("shortcutOpened", new JSObject(), true);

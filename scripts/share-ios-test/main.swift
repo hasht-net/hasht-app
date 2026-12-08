@@ -16,7 +16,8 @@ final class MockServer: URLProtocol {
             defer { stream.close() }
             var body = Data()
             var buffer = [UInt8](repeating: 0, count: 4096)
-            while stream.hasBytesAvailable {
+            // A streamed body can be momentarily empty, so read until it ends.
+            while true {
                 let count = stream.read(&buffer, maxLength: buffer.count)
                 if count <= 0 { break }
                 body.append(buffer, count: count)
@@ -45,6 +46,8 @@ final class MockServer: URLProtocol {
         case "/api/channels/text/messages": body = "{\"id\":\"message\"}"
         case "/api/avatars/alice-id": body = "avatar-bytes"
         case "/api/expired": status = 401; body = "{}"
+        case "/api/forbidden": status = 403; body = "{\"error\":\"No access\"}"
+        case "/api/busy": status = 429; body = "{}"
         default: status = 500; body = "{}"
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": path.hasPrefix("/api/avatars/") ? "image/png" : "application/json"])!, cacheStoragePolicy: .notAllowed)
@@ -130,8 +133,14 @@ func run() async throws {
     } catch ShareError.message(let message) {
         try require(message == "Avatar unavailable.", "wrong avatar failure")
     }
-    let id = try await api.upload(ShareFile(url: source, name: "sample.txt", type: "text/plain"), channel: "text", directory: directory)
+    let id = try await api.upload(ShareFile(url: source, name: "sample.txt", type: "text/plain"), channel: "text")
     try require(id == "attachment", "upload ID missing")
+    let upload = MockServer.requests.last!
+    let boundary = upload.value(forHTTPHeaderField: "Content-Type")!.components(separatedBy: "boundary=")[1]
+    let expected = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sample.txt\"\r\nContent-Type: text/plain\r\n\r\n".utf8)
+        + bytes + Data("\r\n--\(boundary)--\r\n".utf8)
+    try require(upload.httpBody == expected, "streamed multipart body is wrong")
+    try require(upload.value(forHTTPHeaderField: "Content-Length") == String(expected.count), "wrong upload length")
     let clientID = UUID().uuidString
     try await api.send(channel: "text", text: "hello", attachments: [id], clientID: clientID)
     try await api.send(channel: "text", text: "hello", attachments: [id], clientID: clientID)
@@ -146,6 +155,18 @@ func run() async throws {
         throw ShareError.message("401 was ignored")
     } catch ShareError.message(let message) {
         try require(message.contains("sign in again"), "missing expired-session guidance")
+    }
+    do {
+        _ = try await api.get("/forbidden")
+        throw ShareError.message("403 was ignored")
+    } catch ShareError.rejected(let message) {
+        try require(message == "No access", "missing rejection reason")
+    }
+    for path in ["/busy", "/broken"] {
+        do {
+            _ = try await api.get(path)
+            throw ShareError.rejected("failure was ignored")
+        } catch ShareError.message {}
     }
     print("iOS share tests passed: text, URLs, binary copies, limits, permissions, uploads, retries, expired sessions")
 }

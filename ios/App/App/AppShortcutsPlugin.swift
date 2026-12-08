@@ -74,15 +74,18 @@ public class AppShortcutsPlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
+    /// On main, where `handle` sets `pending`; calls arrive on the bridge queue.
     @objc func take(_ call: CAPPluginCall) {
-        guard let pending, pending.entry == serverConfig?.activeServer?.id else {
-            call.resolve(["conversationId": NSNull(), "action": NSNull()]); return
-        }
-        self.pending = nil
-        if let conversation = pending.conversation {
-            call.resolve(["conversationId": conversation, "action": NSNull()])
-        } else {
-            call.resolve(["conversationId": NSNull(), "action": "snooze"])
+        DispatchQueue.main.async {
+            guard let pending = self.pending, pending.entry == self.serverConfig?.activeServer?.id else {
+                call.resolve(["conversationId": NSNull(), "action": NSNull()]); return
+            }
+            self.pending = nil
+            if let conversation = pending.conversation {
+                call.resolve(["conversationId": conversation, "action": NSNull()])
+            } else {
+                call.resolve(["conversationId": NSNull(), "action": "snooze"])
+            }
         }
     }
 

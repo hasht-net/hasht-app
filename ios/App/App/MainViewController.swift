@@ -7,18 +7,33 @@ import WebKit
 class MainViewController: CAPBridgeViewController {
 
     /// Set by ServerConfig.setTheme: the page's own theme, which may be pinned
-    /// and so disagree with the system's.
-    private var statusBarDark = false
+    /// and so disagree with the system's. Nil follows the system.
+    private var theme: NativeTheme?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
-        statusBarDark ? .lightContent : .darkContent
+        guard let theme else { return .default }
+        return theme.dark ? .lightContent : .darkContent
     }
 
-    func setStatusBarDark(_ dark: Bool) {
-        guard dark != statusBarDark else { return }
-        statusBarDark = dark
-        setNeedsStatusBarAppearanceUpdate()
+    /// Paints the chrome the webview does not cover, and the webview itself
+    /// while it has nothing drawn.
+    func applyTheme(_ theme: NativeTheme?) {
+        let darkChanged = theme?.dark != self.theme?.dark
+        self.theme = theme
+        let color = theme?.color ?? NativeTheme.system
+        view.backgroundColor = color
+        webView?.backgroundColor = color
+        webView?.scrollView.backgroundColor = color
+        for overlay in [recoveryView, loadingView].compactMap({ $0 }) { style(overlay) }
+        if darkChanged { setNeedsStatusBarAppearanceUpdate() }
     }
+
+    private func style(_ overlay: UIView) {
+        if overlay !== loadingView { overlay.backgroundColor = theme?.color ?? NativeTheme.system }
+        // Text and controls follow a pinned theme, not the system's.
+        overlay.overrideUserInterfaceStyle = theme.map { $0.dark ? .dark : .light } ?? .unspecified
+    }
+
     private let serverConfig = ServerConfigPlugin()
     private let nativeAuth = NativeAuthPlugin()
     private let nativePush = NativePushPlugin()
@@ -30,19 +45,37 @@ class MainViewController: CAPBridgeViewController {
     private var linkDelegate: LinkUIDelegate?
     private var recoveryDelegate: RecoveryNavigationDelegate?
     private var recoveryView: UIView?
+    private var loadingView: UIActivityIndicatorView?
     private var insetScript: WKUserScript?
     private var published = ""
+    private var keyboardInset: CGFloat = 0
+
+    /// Capacitor makes the webview transparent for its first load only (the
+    /// picker); every later load would flash WebKit's white canvas.
+    override open func webView(with frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
+        let webView = super.webView(with: frame, configuration: configuration)
+        webView.isOpaque = false
+        return webView
+    }
 
     override open func capacitorDidLoad() {
+        // Before the saved server starts loading. Capacitor painted its static
+        // `backgroundColor`; this follows the system, or that server's theme.
+        applyTheme(ServerConfigPlugin.savedTheme())
         // Install before registering ServerConfig: its load() starts the saved server.
         if let webView = webView, let original = webView.navigationDelegate {
             let recovery = RecoveryNavigationDelegate(wrapping: original)
             recovery.showRecovery = { [weak self] message in self?.showLoadRecovery(message) }
             recovery.hideRecovery = { [weak self] in self?.hideLoadRecovery() }
+            recovery.showLoading = { [weak self] in self?.showLoading() }
+            recovery.hideLoading = { [weak self] in self?.hideLoading() }
             recovery.pageCommitted = { [weak self] in self?.screenAwake.pageCommitted() }
             recovery.activeOrigin = { [weak self] in
                 self?.serverConfig.activeServer.flatMap { URL(string: $0.url) }.map(ServerConfigPlugin.originKey)
             }
+            recovery.activeEntry = { [weak self] in self?.serverConfig.activeServer?.id }
+            recovery.isPicker = { [weak self] url in self?.serverConfig.isPicker(url) ?? false }
+            recovery.returnToPicker = { [weak self] in self?.returnToServers() }
             recoveryDelegate = recovery
             webView.navigationDelegate = recovery
         }
@@ -69,10 +102,30 @@ class MainViewController: CAPBridgeViewController {
         recoveryView = nil
     }
 
+    private func showLoading() {
+        guard loadingView == nil, recoveryView == nil else { return }
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        style(spinner)
+        view.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+        ])
+        spinner.startAnimating()
+        loadingView = spinner
+    }
+
+    private func hideLoading() {
+        loadingView?.removeFromSuperview()
+        loadingView = nil
+    }
+
     private func showLoadRecovery(_ message: String) {
         hideLoadRecovery()
+        hideLoading()
         let overlay = UIView()
-        overlay.backgroundColor = .systemBackground
+        style(overlay)
         overlay.translatesAutoresizingMaskIntoConstraints = false
         let title = UILabel()
         title.text = "Couldn't open this server"
@@ -144,10 +197,10 @@ class MainViewController: CAPBridgeViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         observeKeyboard()
-        // A left-edge swipe walks back to the wizard, which is still in the
-        // webview's history after the instance is loaded into it. Switching
-        // servers proper belongs to the frontend (`ServerConfig.reset`); this
-        // is just the platform gesture, not a second control.
+        // A left-edge swipe walks back through the server's own pages, and
+        // from its first page to the picker (as `ServerConfig.reset` would;
+        // see RecoveryNavigationDelegate). Switching servers proper belongs
+        // to the frontend; this is just the platform gesture.
         webView?.allowsBackForwardNavigationGestures = true
     }
 
@@ -242,18 +295,24 @@ class MainViewController: CAPBridgeViewController {
 extension MainViewController {
     func observeKeyboard() {
         let center = NotificationCenter.default
-        for name in [UIResponder.keyboardWillChangeFrameNotification,
-                     UIResponder.keyboardWillShowNotification] {
-            center.addObserver(
-                self, selector: #selector(keyboardFrameChanged(_:)), name: name, object: nil)
-        }
+        // Will-change-frame covers showing too; observing will-show as well
+        // published every change twice.
+        center.addObserver(
+            self, selector: #selector(keyboardFrameChanged(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         center.addObserver(
             self, selector: #selector(keyboardHidden(_:)), name: UIResponder.keyboardWillHideNotification,
             object: nil)
     }
 
+    /// Another app's keyboard (iPad multitasking) covers nothing of ours.
+    private func isLocal(_ note: Notification) -> Bool {
+        note.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false
+    }
+
     @objc private func keyboardFrameChanged(_ note: Notification) {
-        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        guard isLocal(note),
+              let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
         else { return }
         // Only the part that actually overlaps the web view counts: a hardware
         // keyboard parks the frame off-screen, which must read as zero.
@@ -262,10 +321,13 @@ extension MainViewController {
     }
 
     @objc private func keyboardHidden(_ note: Notification) {
+        // Usually already reported by the frame change that came with it.
+        guard isLocal(note), keyboardInset != 0 else { return }
         publishKeyboardInset(0, notification: note)
     }
 
     private func publishKeyboardInset(_ inset: CGFloat, notification: Notification) {
+        keyboardInset = inset
         let info = notification.userInfo
         let duration = (info?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0
         let curve = (info?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 0
@@ -285,13 +347,21 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     private let original: WKNavigationDelegate
     private var current: WKNavigation?
     private var watchdog: DispatchWorkItem?
+    private var slowLoad: DispatchWorkItem?
     private var generation = 0
     private var failed = false
     private var requestedURL: URL?
     private(set) var retryURL: URL?
     var activeOrigin: (() -> String?)?
+    var activeEntry: (() -> String?)?
+    var isPicker: ((URL) -> Bool)?
+    var returnToPicker: (() -> Void)?
+    /// Which saved entry each committed history item was loaded under.
+    private let itemEntries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
     var showRecovery: ((String) -> Void)?
     var hideRecovery: (() -> Void)?
+    var showLoading: (() -> Void)?
+    var hideLoading: (() -> Void)?
     /// A new main-frame document replaced the old one, including reloads and
     /// the picker. Not called for a load that fails or a same-page navigation.
     var pageCommitted: (() -> Void)?
@@ -310,12 +380,58 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         generation += 1
         watchdog?.cancel()
         watchdog = nil
+        stopSlowLoad()
         current = nil
         failed = false
     }
 
+    private func stopSlowLoad() {
+        slowLoad?.cancel()
+        slowLoad = nil
+        hideLoading?()
+    }
+
+    /// History holds every server visited (picker → A → B), but the native
+    /// side only knows the active one: going back into A would show A's page
+    /// under B's account script, push origin and attachments. Back to the
+    /// picker is allowed as a real return to it.
+    private func crossesServers(_ action: WKNavigationAction, in webView: WKWebView) -> Bool {
+        guard action.navigationType == .backForward, action.targetFrame?.isMainFrame ?? true,
+              let url = action.request.url
+        else { return false }
+        let active = activeOrigin?()
+        if isPicker?(url) == true {
+            guard active != nil else { return false }
+            DispatchQueue.main.async { [weak self] in self?.returnToPicker?() }
+            return true
+        }
+        // By entry, not origin: two accounts can share an instance.
+        if let owner = owner(of: url, in: webView.backForwardList) {
+            return owner != (activeEntry?() ?? "")
+        }
+        let origin = ServerConfigPlugin.originKey(url)
+        // The page's own origin too: an instance that redirects to another
+        // host keeps its back button.
+        return origin != active && origin != webView.url.map(ServerConfigPlugin.originKey)
+    }
+
+    /// The entry that was active when the target's document committed.
+    /// pushState entries never commit, so they belong to the document before them.
+    private func owner(of url: URL, in list: WKBackForwardList) -> String? {
+        let all = list.backList + [list.currentItem].compactMap { $0 } + list.forwardList
+        let nearestFirst = [list.backItem, list.forwardItem].compactMap { $0 } + list.backList.reversed() + list.forwardList
+        guard let target = nearestFirst.first(where: { $0.url == url }),
+              let index = all.firstIndex(where: { $0 === target })
+        else { return nil }
+        return all[...index].reversed().lazy.compactMap { self.itemEntries.object(forKey: $0) as String? }.first
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if crossesServers(action, in: webView) {
+            decisionHandler(.cancel)
+            return
+        }
         let forwardDecision: (WKNavigationActionPolicy) -> Void = { [weak self] policy in
             // A rejected link must not replace the retry target of the current load.
             if policy == .allow, action.targetFrame?.isMainFrame == true {
@@ -346,10 +462,19 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         }
         watchdog = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
+        let slow = DispatchWorkItem { [weak self] in
+            guard let self = self, self.generation == expected, !self.failed else { return }
+            self.showLoading?()
+        }
+        slowLoad = slow
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: slow)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         original.webView?(webView, didCommit: navigation)
+        if let item = webView.backForwardList.currentItem {
+            itemEntries.setObject((activeEntry?() ?? "") as NSString, forKey: item)
+        }
         pageCommitted?()
     }
 
@@ -362,6 +487,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     private func completed() {
         generation += 1
         watchdog?.cancel()
+        stopSlowLoad()
         hideRecovery?()
     }
 
@@ -396,14 +522,15 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         // A response belonging to a load abandoned for the picker (or a new
         // document) must not put recovery back over the user's new screen.
-        let currentResponse = current != nil && activeOrigin?() != nil
+        let currentResponse = response.isForMainFrame && current != nil
             && (response.response.url == retryURL || response.response.url == webView.url)
-        if response.isForMainFrame && currentResponse { retryURL = response.response.url ?? retryURL }
-        if response.isForMainFrame, currentResponse, let http = response.response as? HTTPURLResponse,
-           http.statusCode >= 400 {
+            && activeOrigin?() != nil
+        if currentResponse { retryURL = response.response.url ?? retryURL }
+        if currentResponse, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
             retryURL = http.url
             failed = true
             watchdog?.cancel()
+            slowLoad?.cancel()
             showRecovery?("The server returned HTTP \(http.statusCode). Try again or choose another server.")
             decisionHandler(.cancel)
             return
@@ -419,6 +546,8 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         // Cancelling an HTTP error response can itself produce a WebKit failure.
         // Keep the specific HTTP explanation already shown to the user.
         guard !failed, let navigation = navigation, navigation === current else { return }
+        // Nothing is coming to paint over, whatever happens next.
+        stopSlowLoad()
         let error = error as NSError
         guard !(error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled) else { return }
         guard retryURL?.scheme == "https" || retryURL?.scheme == "http" else { return }

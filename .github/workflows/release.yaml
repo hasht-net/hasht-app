@@ -10,9 +10,11 @@ name: "Release"
 # Neither store submission is automatic: the iOS lane creates the version and
 # stops, the Play upload lands in a draft-able track. A human presses submit.
 #
-# Both jobs also attach their artifact (.ipa / .apk) to the GitHub release, and
-# that part works with no store credentials at all — the store upload steps
-# no-op with a notice until their secrets exist. See README, "Releasing".
+# Each job also keeps its build as a workflow artifact and, when triggered by
+# publishing, attaches the .ipa / .apk to the GitHub release. Without store
+# credentials: Android still builds (it needs only the signing keystore) and
+# skips the Play upload; iOS needs ASC_API_KEY to build at all, and without it
+# the job succeeds with no .ipa. See README, "Releasing".
 
 on:
   release:
@@ -41,6 +43,9 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   # Resolves tag/version/build/prerelease once so neither platform job has to
   # branch on event type.
@@ -66,22 +71,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLATFORMS: ${{ inputs.platforms || 'both' }}
           SOURCE_REF: ${{ inputs.ref }}
+          # Never interpolate these into the script: a crafted tag would run.
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "release" ]; then
-            tag="${{ github.event.release.tag_name }}"
-            prerelease="${{ github.event.release.prerelease }}"
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_TAG"
           else
-            tag="${{ inputs.tag }}"
+            tag="$INPUT_TAG"
+          fi
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          if ! [[ "$tag" =~ $pattern ]]; then
+            echo "::error::Release tag must look like vX.Y.Z or vX.Y.Z-beta.N"; exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            prerelease="$RELEASE_PRERELEASE"
+          else
             # Inherit the release's own flag, or a manual beta rebuild would
             # ship to production.
-            prerelease=$(gh release view "$tag" --repo "${{ github.repository }}" \
+            prerelease=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
               --json isPrerelease -q .isPrerelease)
           fi
-          case "$tag" in
-            v[0-9]*) ;;
-            *) echo "::error::Release tag '$tag' must look like vX.Y.Z"; exit 1 ;;
-          esac
           source="$tag"
           if [ -n "$SOURCE_REF" ]; then
             if [ "$prerelease" != true ] || [ "$PLATFORMS" != ios ]; then
@@ -99,7 +111,7 @@ jobs:
             echo "tag=$tag"
             echo "version=$version"
             echo "display_version=$display_version"
-            echo "sha=$(gh api "/repos/${{ github.repository }}/commits/$source" -q .sha)"
+            echo "sha=$(gh api "/repos/$GITHUB_REPOSITORY/commits/$source" -q .sha)"
             echo "prerelease=$prerelease"
             [ "$PLATFORMS" = "android" ] && echo "ios=false" || echo "ios=true"
             [ "$PLATFORMS" = "ios" ] && echo "android=false" || echo "android=true"
@@ -107,9 +119,10 @@ jobs:
 
       # Use the workflow's helper even when rebuilding an older release tag.
       - name: "Checkout Release Tools"
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
+          persist-credentials: false
 
       - name: "Reserve Build Number"
         id: build
@@ -123,15 +136,12 @@ jobs:
           echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - name: "Debug"
+        env:
+          RESOLVED: ${{ toJSON(steps.resolve.outputs) }}
+          BUILD: ${{ steps.build.outputs.number }}
         run: |
-          echo "tag=${{ steps.resolve.outputs.tag }}"
-          echo "version=${{ steps.resolve.outputs.version }}"
-          echo "display_version=${{ steps.resolve.outputs.display_version }}"
-          echo "build=${{ steps.build.outputs.number }}"
-          echo "sha=${{ steps.resolve.outputs.sha }}"
-          echo "prerelease=${{ steps.resolve.outputs.prerelease }}"
-          echo "ios=${{ steps.resolve.outputs.ios }}"
-          echo "android=${{ steps.resolve.outputs.android }}"
+          echo "$RESOLVED"
+          echo "build=$BUILD"
 
   android:
     name: "Android"
@@ -148,31 +158,32 @@ jobs:
 
     steps:
       - name: "Checkout"
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.meta.outputs.sha }}
+          persist-credentials: false
 
       - name: "Setup Node"
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
 
       - name: "Setup Java"
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
 
       - name: "Setup Gradle"
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       # The shared half of a cross-platform build: install, build the bootstrap
       # picker, copy it and the plugin list into the native project. Identical
       # to the iOS job — only the `cap sync` target differs.
       - name: "Build Web Assets"
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
           npx cap sync android
 
@@ -193,14 +204,14 @@ jobs:
         id: signing
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
           if [ -z "$ANDROID_KEYSTORE" ]; then
             echo "::error::ANDROID_KEYSTORE is required to build a release"
             exit 1
           fi
-          echo "$ANDROID_KEYSTORE" | base64 --decode > "${{ env.keystore }}"
-          keytool -list -keystore "${{ env.keystore }}" \
-            -storepass "${{ secrets.ANDROID_KEYSTORE_PASS }}"
+          echo "$ANDROID_KEYSTORE" | base64 --decode > "$keystore"
+          keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASS
 
       # The AAB is what Play takes; the APK is for the GitHub release, so
       # self-hosters can sideload the same build.
@@ -211,19 +222,21 @@ jobs:
           HASHT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           HASHT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           HASHT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASS || secrets.ANDROID_KEYSTORE_PASS }}
+          VERSION_CODE: ${{ needs.meta.outputs.build }}
+          VERSION_NAME: ${{ needs.meta.outputs.display_version }}
         run: |
           chmod +x ./gradlew
           ./gradlew bundleRelease assembleRelease \
-            -PhashtVersionCode=${{ needs.meta.outputs.build }} \
-            -PhashtVersionName=${{ needs.meta.outputs.display_version }}
+            -PhashtVersionCode="$VERSION_CODE" \
+            -PhashtVersionName="$VERSION_NAME"
 
       - name: "Debug Outputs"
         continue-on-error: true
         run: |
-          ls -lAh "$(dirname "${{ env.aab }}")" "$(dirname "${{ env.apk }}")"
+          ls -lAh "$(dirname "$aab")" "$(dirname "$apk")"
 
       - name: "Upload Artifacts"
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-${{ needs.meta.outputs.tag }}
           path: |
@@ -233,7 +246,7 @@ jobs:
 
       - name: "Upload APK to Release"
         if: ${{ github.event_name == 'release' }}
-        uses: cssnr/upload-release-action@v1
+        uses: cssnr/upload-release-action@18478a31848430b17eb322492ea9bd20f129b9f4 # v1.0.1
         with:
           files: ${{ env.apk }}
           overwrite: true
@@ -242,16 +255,21 @@ jobs:
       - name: "Generate Whats New"
         env:
           BODY: ${{ github.event.release.body }}
+          VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p whatsNew
-          # Play caps this at 500 chars and rejects anything longer.
-          printf '%s' "${BODY%%#*}" | tr -d '\r' | head -c 500 > whatsNew/whatsnew-en-US
-          # A manual rebuild carries no release body, and Play rejects an empty
-          # whatsnew file.
-          if [ ! -s whatsNew/whatsnew-en-US ]; then
-            printf 'Hasht %s' "${{ needs.meta.outputs.version }}" > whatsNew/whatsnew-en-US
-          fi
-          cat whatsNew/whatsnew-en-US
+          python3 - <<'PY'
+          import os, pathlib, re
+          body = os.environ["BODY"].replace("\r", "")
+          # A heading line, not any "#": notes say things like "Fixes #42".
+          notes = re.split(r"(?m)^ {0,3}#{1,6}(?:[ \t]|$)", body, maxsplit=1)[0].strip()
+          # Play caps this at 500 characters, and rejects an empty file, which a
+          # manual rebuild (no release body) would otherwise produce.
+          notes = notes[:500] or "Hasht " + os.environ["VERSION"]
+          out = pathlib.Path("whatsNew")
+          out.mkdir(exist_ok=True)
+          (out / "whatsnew-en-US").write_text(notes, encoding="utf-8")
+          print(notes)
+          PY
 
       - name: "Check Play Credentials"
         id: play
@@ -282,18 +300,24 @@ jobs:
       - name: "Write Job Summary"
         if: ${{ always() }}
         continue-on-error: true
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.display_version }}
+          BUILD: ${{ needs.meta.outputs.build }}
+          TRACK: ${{ needs.meta.outputs.prerelease == 'true' && 'internal' || 'production' }}
+          UPLOAD: ${{ steps.play.outputs.ready || 'false' }}
         run: |
           {
-            echo "## Android ${{ needs.meta.outputs.tag }}"
+            echo "## Android $TAG"
             echo
-            echo "- version: \`${{ needs.meta.outputs.display_version }}\` (code \`${{ needs.meta.outputs.build }}\`)"
-            echo "- play track: \`${{ needs.meta.outputs.prerelease == 'true' && 'internal' || 'production' }}\`"
-            echo "- play upload: \`${{ steps.play.outputs.ready || 'false' }}\`"
+            echo "- version: \`$VERSION\` (code \`$BUILD\`)"
+            echo "- play track: \`$TRACK\`"
+            echo "- play upload: \`$UPLOAD\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "Send Failure Notification"
         if: ${{ failure() && github.event_name == 'release' }}
-        uses: sarisia/actions-status-discord@v1
+        uses: sarisia/actions-status-discord@74e2ad0c4e57ca8b9ba6aee75d5a7841497bbb87 # v1.16.1
         continue-on-error: true
         with:
           webhook: ${{ secrets.DISCORD_WEBHOOK }}
@@ -314,9 +338,10 @@ jobs:
 
     steps:
       - name: "Checkout"
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.meta.outputs.sha }}
+          persist-credentials: false
 
       - name: "Check Signing Credentials"
         id: signing
@@ -353,21 +378,21 @@ jobs:
 
       - name: "Setup Node"
         if: ${{ steps.signing.outputs.ready == 'true' }}
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
 
       - name: "Setup Ruby"
         if: ${{ steps.signing.outputs.ready == 'true' }}
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: "3.4"
           bundler-cache: true
 
       - name: "Select Xcode"
         if: ${{ steps.signing.outputs.ready == 'true' }}
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: latest-stable
 
@@ -376,14 +401,14 @@ jobs:
       - name: "Build Web Assets"
         if: ${{ steps.signing.outputs.ready == 'true' }}
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
           npx cap sync ios
 
       # The match repo is private and cloned over SSH.
       - name: "Add SSH Key"
         if: ${{ steps.signing.outputs.ready == 'true' && steps.signing.outputs.mode == 'match' }}
-        uses: webfactory/ssh-agent@v0.10.0
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
         with:
           ssh-private-key: ${{ secrets.MATCH_SSH_KEY }}
 
@@ -428,7 +453,7 @@ jobs:
 
       - name: "Upload Artifacts"
         if: ${{ steps.signing.outputs.ready == 'true' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-${{ needs.meta.outputs.tag }}
           path: |
@@ -438,7 +463,7 @@ jobs:
 
       - name: "Upload IPA to Release"
         if: ${{ steps.signing.outputs.ready == 'true' && github.event_name == 'release' }}
-        uses: cssnr/upload-release-action@v1
+        uses: cssnr/upload-release-action@18478a31848430b17eb322492ea9bd20f129b9f4 # v1.0.1
         with:
           files: ${{ env.ipa }}
           overwrite: true
@@ -446,18 +471,24 @@ jobs:
       - name: "Write Job Summary"
         if: ${{ always() }}
         continue-on-error: true
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
+          LANE: ${{ needs.meta.outputs.prerelease == 'true' && 'beta' || 'release' }}
+          SIGNED: ${{ steps.signing.outputs.ready }}
         run: |
           {
-            echo "## iOS ${{ needs.meta.outputs.tag }}"
+            echo "## iOS $TAG"
             echo
-            echo "- version: \`${{ needs.meta.outputs.version }}\` (build \`${{ needs.meta.outputs.build }}\`)"
-            echo "- lane: \`${{ needs.meta.outputs.prerelease == 'true' && 'beta' || 'release' }}\`"
-            echo "- signed build: \`${{ steps.signing.outputs.ready }}\`"
+            echo "- version: \`$VERSION\` (build \`$BUILD\`)"
+            echo "- lane: \`$LANE\`"
+            echo "- signed build: \`$SIGNED\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: "Send Failure Notification"
         if: ${{ failure() && github.event_name == 'release' }}
-        uses: sarisia/actions-status-discord@v1
+        uses: sarisia/actions-status-discord@74e2ad0c4e57ca8b9ba6aee75d5a7841497bbb87 # v1.16.1
         continue-on-error: true
         with:
           webhook: ${{ secrets.DISCORD_WEBHOOK }}

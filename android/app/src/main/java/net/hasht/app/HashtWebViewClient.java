@@ -9,9 +9,11 @@ import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 
 /**
- * Capacitor's allowNavigation has to be '*' here (the instance is arbitrary),
- * which also makes it load every link in the webview. Links that leave the
- * instance are intercepted first and opened per LinkOpener.
+ * Links that leave the instance open per LinkOpener. Everything else that
+ * leaves it (SSO redirects, iframes) loads here, even though allowNavigation
+ * is empty so that the bridge stays on the instance (see
+ * ServerConfigPlugin.runtimeConfig); Capacitor alone would send those to an
+ * external browser.
  */
 class HashtWebViewClient extends BridgeWebViewClient {
     private final Bridge bridge;
@@ -33,20 +35,50 @@ class HashtWebViewClient extends BridgeWebViewClient {
     public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
         super.onReceivedHttpError(view, request, response);
         if (request.isForMainFrame() && response.getStatusCode() >= 400)
-            recovery.error(request.getUrl().toString(), "The server returned HTTP " + response.getStatusCode() + ".");
+            recovery.error(request.getUrl().toString(),
+                view.getContext().getString(R.string.recovery_http_error, response.getStatusCode()));
     }
 
     @Override
     public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
         super.onReceivedError(view, request, error);
-        if (request.isForMainFrame() && !error.getDescription().toString().contains("ERR_ABORTED"))
-            recovery.error(request.getUrl().toString(), "Check the address and your connection.");
+        // No code to filter for aborted loads (stopLoading, a navigation this
+        // client took over, a 204): WebView drops net::ERR_ABORTED before this
+        // callback, and has no WebViewClient constant for it.
+        if (request.isForMainFrame())
+            recovery.error(request.getUrl().toString(), view.getContext().getString(R.string.recovery_unreachable));
     }
 
     @Override
     public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
         super.onReceivedSslError(view, handler, error);
-        recovery.error(error.getUrl(), "The server's secure connection could not be verified.");
+        recovery.error(error.getUrl(), view.getContext().getString(R.string.recovery_insecure));
+    }
+
+    /** When the last crash recreated the activity; a second one soon after is a loop. */
+    private static long lastCrashRecovery;
+
+    /**
+     * Unhandled, a dead renderer kills the whole app. The WebView can't be
+     * reused, so the activity is rebuilt around a new one (BridgeActivity
+     * destroys the old one on detach). Any call died with the page, so its
+     * foreground service goes now rather than whenever the plugins notice.
+     */
+    @Override
+    public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+        super.onRenderProcessGone(view, detail);
+        android.app.Activity activity = bridge.getActivity();
+        OngoingCallService.stopScreen(activity);
+        OngoingCallService.stopCall(activity);
+        recovery.destroy();
+        long now = android.os.SystemClock.elapsedRealtime();
+        boolean looping = lastCrashRecovery != 0 && now - lastCrashRecovery < 15000;
+        lastCrashRecovery = now;
+        // An instance page that crashes the renderer as soon as it loads would
+        // otherwise recreate forever; the picker is local and gets the user out.
+        if (looping) ServerConfigPlugin.returnToWizard(activity);
+        else activity.recreate();
+        return true;
     }
 
     // The frontend is remote, so its stylesheet can't be changed from here.
@@ -90,10 +122,10 @@ class HashtWebViewClient extends BridgeWebViewClient {
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
         Uri url = request.getUrl();
+        if (!LinkOpener.leavesApp(url, Uri.parse(bridge.getAppUrl()))) return super.shouldOverrideUrlLoading(view, request);
         // Server-side redirects stay in the webview so an instance can bounce
         // through its own SSO; only a navigation the page started is a "link".
-        if (request.isForMainFrame() && !request.isRedirect()
-            && LinkOpener.leavesApp(url, Uri.parse(bridge.getAppUrl()))) {
+        if (request.isForMainFrame() && !request.isRedirect()) {
             // An invite or message link for a saved server (or the hosted one)
             // opens in that server, not a browser tab.
             com.getcapacitor.PluginHandle handle = bridge.getPlugin("ServerConfig");
@@ -102,6 +134,10 @@ class HashtWebViewClient extends BridgeWebViewClient {
             LinkOpener.open(bridge.getActivity(), url);
             return true;
         }
-        return super.shouldOverrideUrlLoading(view, request);
+        // Not super: Bridge.launchIntent hands any host outside allowNavigation
+        // to an external app. The bridge isn't injected there (its origin rules
+        // and document-start script are the instance's), and Capacitor's local
+        // server refuses its proxy routes on other origins.
+        return false;
     }
 }

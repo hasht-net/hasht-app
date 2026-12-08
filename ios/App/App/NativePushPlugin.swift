@@ -27,6 +27,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     ]
 
     private static let tokenKey = "net.hasht.app.push.apnsToken"
+    private static let installedKey = "net.hasht.app.push.installed"
 
     /// Debug builds are signed with the development `aps-environment` and get
     /// sandbox tokens, which the production gateway rejects.
@@ -48,6 +49,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     }
 
     override public func load() {
+        purgeStaleRegistrations()
         bridge?.notificationRouter.pushNotificationHandler = self
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(didRegister(_:)),
@@ -316,6 +318,27 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     }
 
     // MARK: - Internals
+
+    /// The Keychain outlives an uninstall but the saved servers don't, which
+    /// would leave a reinstall with keys and relay rows no account owns.
+    private func purgeStaleRegistrations() {
+        let defaults = UserDefaults.standard
+        // Locked, preferences can read as empty and look like a fresh install.
+        guard !defaults.bool(forKey: Self.installedKey), UIApplication.shared.isProtectedDataAvailable else { return }
+        // Upgrades from before this flag have a token or ServerConfig's server list.
+        if defaults.object(forKey: Self.tokenKey) == nil, defaults.object(forKey: "net.hasht.app.servers") == nil {
+            guard let stale = try? PushKeychain.loadAvailable() else { return }
+            if !stale.isEmpty {
+                guard PushKeychain.save([]) else { return }
+                Task {
+                    for reg in stale {
+                        _ = try? await relayRequest("DELETE", "\(reg.relayUrl)/v1/register/\(reg.id)", body: nil)
+                    }
+                }
+            }
+        }
+        defaults.set(true, forKey: Self.installedKey)
+    }
 
     private func activeOrigin() -> String? { serverConfig?.activePushKey }
 

@@ -315,8 +315,10 @@ python3 scripts/generate-icons.py  # requires Pillow
 iOS includes default, dark, and tinted icons. Android includes adaptive,
 monochrome, and legacy icons. Release builds use the committed assets.
 
-Startup uses a dark background (`#151517`). Android 12+ shows the Hasht mark in
-the system splash; older Android and iOS use a plain dark launch screen.
+Android startup follows the system's light or dark mode (`#ffffff` or
+`#131417`, the frontend's own background), then the theme the page last
+reported. Android 12+ shows the Hasht mark in the system splash; older Android
+and iOS use a plain launch screen.
 
 ## Checks
 

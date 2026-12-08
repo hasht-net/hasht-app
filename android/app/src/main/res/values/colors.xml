@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The frontend's bg-primary token. Shows through wherever the webview is
-         inset from the system bars, so it has to match the page behind it.
-         Kept in sync by hand with style.css (and useTheme's STATUS_BAR_COLOR). -->
+    <!-- The frontend's light bg-primary and dark toolbar (#131417). Shows through
+         wherever the webview is inset from the system bars and before the page
+         paints, so it has to match the page behind it. Kept in sync by hand
+         with style.css (and useTheme's STATUS_BAR_COLOR). -->
     <color name="hasht_window_background">#ffffff</color>
+    <!-- The frontend's text-normal, for the native load-recovery panel. -->
+    <color name="hasht_text">#060607</color>
 </resources>

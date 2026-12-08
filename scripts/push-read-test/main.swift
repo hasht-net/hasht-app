@@ -1,6 +1,7 @@
 import Foundation
 
-func check(_ value: Bool) { assert(value) }
+// precondition, unlike assert, still checks under -O.
+func check(_ value: Bool) { precondition(value) }
 
 let args = CommandLine.arguments
 if args.count > 2 {
@@ -27,7 +28,7 @@ let workers = try (0..<8).map { i -> Process in
     try worker.run()
     return worker
 }
-for worker in workers { worker.waitUntilExit(); assert(worker.terminationStatus == 0) }
+for worker in workers { worker.waitUntilExit(); precondition(worker.terminationStatus == 0) }
 for i in 0..<8 {
     check(try store.suppresses(account: "a", tag: "channel:\(i)", ids: [], created: 100))
 }
@@ -39,4 +40,11 @@ check(try !store.suppresses(account: "a", tag: "channel:c", ids: [], created: bo
 try store.record(account: "inactive", removed: ["expired"], now: 100)
 try store.record(account: "active", reads: ["channel:c": boundary], now: 100 + 8 * 86400)
 check(try store.snapshot(account: "inactive").removed.isEmpty)
+let file = dir.appendingPathComponent("state.json")
+try Data("{".utf8).write(to: file)
+check(try store.snapshot(account: "a").reads.isEmpty)
+check(try Data(contentsOf: file) == Data("{}".utf8))
+try Data("{".utf8).write(to: file)
+try store.record(account: "a", reads: ["channel:c": boundary])
+check(try store.suppresses(account: "a", tag: "channel:c", ids: [], created: boundary))
 print("push read state: ok")

@@ -80,11 +80,16 @@ final class PushRelay {
         synchronized (storageLock) {
             cancelled = generations.getOrDefault(origin, 0L) != generation;
             if (!cancelled) {
-                // Other instances may have registered while the network was busy.
-                List<PushStore.Registration> regs = PushStore.load(context);
-                regs.removeIf(saved -> saved.scope().equals(origin));
-                regs.add(reg);
-                PushStore.save(context, regs);
+                try {
+                    // Other instances may have registered while the network was busy.
+                    List<PushStore.Registration> regs = PushStore.load(context);
+                    regs.removeIf(saved -> saved.scope().equals(origin));
+                    regs.add(reg);
+                    PushStore.save(context, regs);
+                } catch (PushStore.UnreadableException | IllegalStateException failure) {
+                    quietly("DELETE", base + "/v1/register/" + reg.id);
+                    throw failure;
+                }
             }
         }
         if (cancelled) {
@@ -104,12 +109,17 @@ final class PushRelay {
     static List<PushStore.Registration> dropLocal(Context context, String origin) {
         synchronized (storageLock) {
             generations.put(origin, generations.getOrDefault(origin, 0L) + 1);
-            List<PushStore.Registration> regs = PushStore.load(context);
             List<PushStore.Registration> gone = new java.util.ArrayList<>();
-            for (int i = regs.size() - 1; i >= 0; i--) {
-                if (regs.get(i).scope().equals(origin)) gone.add(regs.remove(i));
+            try {
+                List<PushStore.Registration> regs = PushStore.load(context);
+                for (int i = regs.size() - 1; i >= 0; i--) {
+                    if (regs.get(i).scope().equals(origin)) gone.add(regs.remove(i));
+                }
+                if (!gone.isEmpty()) PushStore.save(context, regs);
+            } catch (PushStore.UnreadableException | IllegalStateException failure) {
+                android.util.Log.w("NativePush", "revoking without rewriting registrations", failure);
+                PushStore.revoke(context, origin);
             }
-            PushStore.save(context, regs);
             return gone;
         }
     }
@@ -122,7 +132,15 @@ final class PushRelay {
 
     /** Points every registration at a rotated FCM token. */
     static synchronized void refreshToken(Context context, String token) {
-        for (PushStore.Registration reg : PushStore.load(context)) {
+        List<PushStore.Registration> regs;
+        try {
+            regs = PushStore.load(context);
+        } catch (PushStore.UnreadableException e) {
+            // The next register() sends the stored token.
+            android.util.Log.w("NativePush", "token refresh failed", e);
+            return;
+        }
+        for (PushStore.Registration reg : regs) {
             try {
                 request("PUT", reg.relayUrl + "/v1/register/" + reg.id, body(context, token));
             } catch (Exception e) {

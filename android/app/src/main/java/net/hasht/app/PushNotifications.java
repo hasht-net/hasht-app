@@ -112,7 +112,7 @@ final class PushNotifications {
         } catch (IllegalArgumentException e) {
             return null;
         }
-        for (PushStore.Registration reg : PushStore.load(context)) {
+        for (PushStore.Registration reg : registrations(context)) {
             try {
                 byte[] plain = WebPushCrypto.decrypt(body, reg.key(), reg.publicKey, reg.auth);
                 return new Message(reg.scope(), reg.id, reg.origin, new JSONObject(new String(plain, StandardCharsets.UTF_8)));
@@ -121,6 +121,30 @@ final class PushNotifications {
             }
         }
         return null;
+    }
+
+    /** None while they're unreadable: an incoming push has nothing else to do. */
+    private static List<PushStore.Registration> registrations(Context context) {
+        try {
+            return PushStore.load(context);
+        } catch (PushStore.UnreadableException e) {
+            android.util.Log.w("NativePush", "push ignored", e);
+            return Collections.emptyList();
+        }
+    }
+
+    /** Whether `receive` may post this one, so its image is worth downloading. */
+    static boolean wantsPicture(Context context, Message message) {
+        return showsNotification(message.kind) && !onScreen(context, message.origin);
+    }
+
+    static boolean showsNotification(String kind) {
+        return "message".equals(kind) || "update".equals(kind) || "catch_up".equals(kind);
+    }
+
+    /** Mirrors the web service worker: the page on screen already showed it. */
+    private static boolean onScreen(Context context, String origin) {
+        return MainActivity.isVisible() && origin.equals(NativePushPlugin.activeAccountKey(context));
     }
 
     private static final int PICTURE_MAX_BYTES = 10 * 1024 * 1024;
@@ -167,7 +191,7 @@ final class PushNotifications {
     /** State commit and notification effects share one lock, including UI clears. */
     static synchronized void receive(Context context, Message message) {
         boolean registered = false;
-        for (PushStore.Registration reg : PushStore.load(context)) {
+        for (PushStore.Registration reg : registrations(context)) {
             if (reg.scope().equals(message.origin) && reg.id.equals(message.registrationId)) registered = true;
         }
         if (!registered) return;
@@ -196,8 +220,7 @@ final class PushNotifications {
     }
 
     private static void show(Context context, Message message) {
-        // Mirrors the web service worker: the page on screen already showed it.
-        if (MainActivity.isVisible() && message.origin.equals(NativePushPlugin.activeAccountKey(context))) return;
+        if (onScreen(context, message.origin)) return;
 
         ensureChannel(context);
         Intent tap = new Intent(context, MainActivity.class)
@@ -222,7 +245,6 @@ final class PushNotifications {
             .setStyle(new NotificationCompat.BigTextStyle().bigText(message.body))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority("catch_up".equals(message.kind) ? NotificationCompat.PRIORITY_LOW : NotificationCompat.PRIORITY_HIGH)
-            .setGroup(message.origin + " " + message.tag.split("/message:", 2)[0])
             .setAutoCancel(true)
             .setContentIntent(pending)
             .addExtras(extras);
@@ -320,7 +342,7 @@ final class PushNotifications {
 
     static synchronized void overflow(Context context) {
         List<String> origins = new ArrayList<>();
-        for (PushStore.Registration reg : PushStore.load(context)) origins.add(reg.scope());
+        for (PushStore.Registration reg : registrations(context)) origins.add(reg.scope());
         state(context).overflow(origins, System.currentTimeMillis());
         if (!save(context)) return;
         for (String origin : origins) {

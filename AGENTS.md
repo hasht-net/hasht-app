@@ -91,10 +91,12 @@ user-configured instance.
 ```sh
 npx tsc --noEmit
 npm run build
+node --test scripts/account-session.test.mjs
 scripts/test-webpush-ios.sh
 scripts/test-share-ios.sh
 scripts/test-deeplinks-ios.sh
 scripts/test-signup-prefill-ios.sh
+scripts/test-attachments-ios.sh
 cd android && ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest
 cd ios/App && xcodebuild -scheme App -destination 'generic/platform=iOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO build

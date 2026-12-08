@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../public/native/account-session.js', import.meta.url), 'utf8');
 
-function page(data, id, { legacy = false, origin = 'https://chat.test', removed = [] } = {}) {
+function page(data, id, { legacy = false, origin = 'https://chat.test', removed = [], getRemovedStorageKeys = () => JSON.stringify(removed) } = {}) {
   const listeners = [];
   const requests = [];
   class Storage {
@@ -24,7 +24,7 @@ function page(data, id, { legacy = false, origin = 'https://chat.test', removed 
   const window = {
     HashtAccount: {
       getOrigin: () => 'https://chat.test', getAccountID: () => id,
-      getRemovedStorageKeys: () => JSON.stringify(removed),
+      getRemovedStorageKeys,
       getStorageKey: () => legacy ? 'chat_auth' : `hasht.account.${id}.auth`,
     },
     addEventListener(type, listener) { listeners.push(listener); },
@@ -111,4 +111,16 @@ test('native removal tombstones clear only forgotten credentials before app hydr
     assert.equal(options.redirect, 'error');
   }
   assert.equal(page(data, 'new', { removed: ['chat_auth', 'hasht.account.a.auth'] }).localStorage.getItem('chat_auth'), null);
+});
+
+test('an unreadable removal list still keeps accounts separate', () => {
+  for (const getRemovedStorageKeys of [() => 'not json', () => '{}', () => { throw new Error('bridge'); }]) {
+    const data = new Map([['chat_auth', 'another-account']]);
+    const current = page(data, 'second', { getRemovedStorageKeys });
+    assert.equal(current.localStorage.getItem('chat_auth'), null);
+    assert.equal(current.window.__hashtAccountID, 'second');
+    current.localStorage.setItem('chat_auth', 'mine');
+    assert.equal(data.get('chat_auth'), 'another-account');
+    assert.equal(data.get('hasht.account.second.auth'), 'mine');
+  }
 });

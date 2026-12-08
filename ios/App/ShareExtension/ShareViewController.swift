@@ -60,7 +60,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
     private var api: ShareAPI?
     private var work: Task<Void, Never>?
     private var uploaded: [String] = []
-    private let clientID = UUID().uuidString
+    private var clientID = UUID().uuidString
     private var sending = false
     private var attempted = false
     private var finished = false
@@ -437,7 +437,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                 guard ShareSession.load() == api.auth else { throw ShareError.message("Your active account changed. Cancel and share again.") }
                 while self.uploaded.count < content.files.count {
                     self.selectionDetail.text = "Uploading \(self.uploaded.count + 1) of \(content.files.count)…"
-                    let id = try await api.upload(content.files[self.uploaded.count], channel: selected.id, directory: content.directory)
+                    let id = try await api.upload(content.files[self.uploaded.count], channel: selected.id)
                     self.uploaded.append(id)
                 }
                 guard ShareSession.load() == api.auth else { throw ShareError.message("Your active account changed. Cancel and share again.") }
@@ -452,7 +452,16 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
                 self.sending = false
                 self.status.text = error.localizedDescription
                 self.status.isHidden = false
-                self.selectionDetail.text = "Couldn't send. Your share is ready to retry."
+                if case ShareError.rejected = error {
+                    // Nothing was posted, so the share can change. Uploads belong to the old channel.
+                    self.attempted = false
+                    self.uploaded = []
+                    self.clientID = UUID().uuidString
+                    self.text.isEditable = true
+                    self.selectionDetail.text = "Couldn't send. Try another conversation."
+                } else {
+                    self.selectionDetail.text = "Couldn't send. Your share is ready to retry."
+                }
                 self.updateSendButton()
                 UIAccessibility.post(notification: .announcement, argument: error.localizedDescription)
             }

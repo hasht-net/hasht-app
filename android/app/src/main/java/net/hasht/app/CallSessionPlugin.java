@@ -4,12 +4,16 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.WebView;
 
 import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.WebViewListener;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
@@ -20,6 +24,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "CallSession")
 public class CallSessionPlugin extends Plugin {
 
+    private final Handler main = new Handler(Looper.getMainLooper());
     private CallAudioRoute route;
 
     @Override
@@ -27,6 +32,13 @@ public class CallSessionPlugin extends Plugin {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             route = new CallAudioRoute(getContext().getSystemService(AudioManager.class));
         }
+        bridge.addWebViewListener(new WebViewListener() {
+            /** A new document has no call, and the old one can no longer stop it. */
+            @Override
+            public void onPageStarted(WebView webView) {
+                stopService();
+            }
+        });
     }
 
     @PluginMethod
@@ -38,21 +50,25 @@ public class CallSessionPlugin extends Plugin {
             call.reject("Microphone permission not granted", "NO_MIC_PERMISSION");
             return;
         }
-        try {
-            OngoingCallService.startCall(getContext(), call.getString("title"));
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) route.start();
-            call.resolve();
-        } catch (RuntimeException e) {
-            // Starting from the background is disallowed on 12+; the page
-            // should only call this while the user is looking at it.
-            call.reject(e.getMessage(), "START_FAILED", e);
-        }
+        main.post(() -> {
+            try {
+                OngoingCallService.startCall(getContext(), call.getString("title"));
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) route.start();
+                call.resolve();
+            } catch (RuntimeException e) {
+                // Starting from the background is disallowed on 12+; the page
+                // should only call this while the user is looking at it.
+                call.reject(e.getMessage(), "START_FAILED", e);
+            }
+        });
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        stopService();
-        call.resolve();
+        main.post(() -> {
+            stopService();
+            call.resolve();
+        });
     }
 
     /** The WebView is going away — switching servers, or the activity dying — and the call with it. */

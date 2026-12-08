@@ -13,19 +13,16 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
-        <!-- DayNight-qualified, so the bars follow the system setting the same
+        <!-- Night-qualified, so the bars follow the system setting the same
              way the frontend's theme does. -->
         <item name="android:windowBackground">@color/hasht_window_background</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightStatusBar">@bool/hasht_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/hasht_light_bars</item>
     </style>
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="AppTheme.NoActionBar">
-        <item name="android:windowBackground">#151517</item>
-        <item name="android:statusBarColor">#151517</item>
-        <item name="android:navigationBarColor">#151517</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">@color/hasht_window_background</item>
+        <item name="android:navigationBarColor">@color/hasht_window_background</item>
     </style>
 </resources>

@@ -11,11 +11,18 @@ permissions:
 jobs:
   native-regressions:
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Push decryption, notification routing, and read state
         run: scripts/test-webpush-ios.sh
       - name: Saved-account links
         run: scripts/test-deeplinks-ios.sh
       - name: Share sessions
         run: scripts/test-share-ios.sh
+      - name: Sign-up prefill
+        run: scripts/test-signup-prefill-ios.sh
+      - name: Attachment actions
+        run: scripts/test-attachments-ios.sh

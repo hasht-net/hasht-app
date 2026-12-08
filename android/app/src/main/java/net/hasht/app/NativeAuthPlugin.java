@@ -90,6 +90,12 @@ public class NativeAuthPlugin extends Plugin {
         String verifier;
         boolean inBrowser;
         boolean viaAuthTab;
+        /** What to restore the outcome as if the process dies while the browser is open. */
+        String kind;
+        String serverId;
+        String continuation;
+        /** From a previous process: nothing on screen is waiting for it. */
+        boolean restored;
 
         Handoff(String base, Outcome outcome, boolean confirmHost) {
             this.base = base;
@@ -106,6 +112,110 @@ public class NativeAuthPlugin extends Plugin {
     public void load() {
         // Has to be registered before the activity starts, which load() is.
         authTab = AuthTabIntent.registerActivityResultLauncher(getActivity(), this::onAuthTabResult);
+        // Before BridgeActivity hands this plugin the launch intent, which may be the callback.
+        restore();
+    }
+
+    // --- Surviving process death
+    //
+    // Android may kill the app while the browser is in front. The callback then
+    // starts a fresh process, and without the verifier the code is useless. The
+    // handoff is kept in private storage (backups are off) for as long as an
+    // approval plausibly takes, and dropped as soon as it ends.
+
+    private static final String STATE_PREFS = "net.hasht.app.nativeAuth";
+    private static final String KEY_HANDOFF = "handoff";
+    private static final long HANDOFF_TTL_MS = 10 * 60 * 1000;
+    private static final String KIND_SIGN_IN = "signIn";
+    private static final String KIND_LINK = "link";
+
+    private android.content.SharedPreferences state() {
+        return getContext().getSharedPreferences(STATE_PREFS, android.content.Context.MODE_PRIVATE);
+    }
+
+    private void persist(Handoff handoff) {
+        try {
+            JSONObject saved = new JSONObject()
+                .put("kind", handoff.kind)
+                .put("base", handoff.base)
+                .put("requestId", handoff.requestId)
+                .put("verifier", handoff.verifier)
+                .put("confirmHost", handoff.confirmHost)
+                .put("viaAuthTab", handoff.viaAuthTab)
+                .put("serverId", handoff.serverId == null ? JSONObject.NULL : handoff.serverId)
+                .put("continuation", handoff.continuation == null ? JSONObject.NULL : handoff.continuation)
+                .put("savedAt", System.currentTimeMillis());
+            state().edit().putString(KEY_HANDOFF, saved.toString()).commit();
+        } catch (org.json.JSONException ignored) {
+            // Only lost if the process dies too, and then it reports as interrupted.
+        }
+    }
+
+    private void forgetPersisted() {
+        state().edit().remove(KEY_HANDOFF).apply();
+    }
+
+    private void restore() {
+        String raw = state().getString(KEY_HANDOFF, null);
+        if (raw == null || current != null) return;
+        forgetPersisted();
+        try {
+            JSONObject saved = new JSONObject(raw);
+            long age = System.currentTimeMillis() - saved.getLong("savedAt");
+            if (age < 0 || age > HANDOFF_TTL_MS) return;
+            String kind = saved.getString("kind");
+            String base = saved.getString("base");
+            Outcome outcome;
+            if (KIND_SIGN_IN.equals(kind)) {
+                outcome = restoredSignIn(saved.isNull("serverId") ? null : saved.getString("serverId"));
+            } else if (KIND_LINK.equals(kind)) {
+                Uri origin = httpsOrigin(base);
+                if (origin == null) return;
+                outcome = linkOutcome(origin, saved.isNull("continuation") ? "/" : saved.getString("continuation"));
+            } else {
+                return;
+            }
+            Handoff handoff = new Handoff(base, outcome, saved.optBoolean("confirmHost"));
+            handoff.kind = kind;
+            handoff.serverId = saved.isNull("serverId") ? null : saved.getString("serverId");
+            handoff.continuation = saved.isNull("continuation") ? null : saved.getString("continuation");
+            handoff.requestId = saved.getString("requestId");
+            handoff.verifier = saved.getString("verifier");
+            handoff.viaAuthTab = saved.optBoolean("viaAuthTab");
+            handoff.inBrowser = true;
+            handoff.restored = true;
+            current = handoff;
+            // Still in flight: kept until it ends, in case the process goes again.
+            persist(handoff);
+        } catch (org.json.JSONException ignored) {
+            // Unreadable: the callback reports the sign-in as interrupted.
+        }
+    }
+
+    /** The page that asked is gone; the auth waits for the entry's page to collect it. */
+    private Outcome restoredSignIn(String serverId) {
+        return new Outcome() {
+            @Override
+            public void signedIn(JSObject auth) {
+                if (serverId == null) return;
+                pendingAuth.put(serverId, auth);
+                // It may have loaded and asked already, before the exchange finished.
+                if (serverId.equals(ServerConfigPlugin.activeServerId(getContext()))) bridge.getWebView().reload();
+            }
+
+            @Override
+            public void cancelled() {}
+
+            @Override
+            public void failed(String message) {
+                showMessage(getContext().getString(R.string.signin_failed_title), message);
+            }
+        };
+    }
+
+    private void showInterrupted() {
+        main.post(() -> showMessage(getContext().getString(R.string.signin_failed_title),
+            getContext().getString(R.string.signin_interrupted)));
     }
 
     /** BridgeActivity also routes the launch intent through here on a cold start. */
@@ -150,6 +260,8 @@ public class NativeAuthPlugin extends Plugin {
             : null;
         // The user just tapped Sign in on this server's own page: nothing to confirm.
         run(active.optString("url"), false, handoff -> {
+            handoff.kind = KIND_SIGN_IN;
+            handoff.serverId = active.optString("id");
             handoff.invite = validInvite;
             handoff.register = register;
             handoff.username = username;
@@ -195,7 +307,7 @@ public class NativeAuthPlugin extends Plugin {
         if ("auth".equals(data.getHost())) {
             // Consumed: recreate() reuses this intent, and must not replay it.
             intent.setData(null);
-            onCallback(data);
+            if (!onCallback(data) && current == null && data.getQueryParameter("code") != null) showInterrupted();
         } else if ("signin".equals(data.getHost())) {
             intent.setData(null);
             onSignInLink(data);
@@ -207,8 +319,14 @@ public class NativeAuthPlugin extends Plugin {
         if (origin == null) return;
         final String path = DeepLinks.continuationPath(link.getQueryParameter("path"));
         run(origin.toString(), true, handoff -> {
+            handoff.kind = KIND_LINK;
+            handoff.continuation = path;
             if (path.startsWith("/invite/")) handoff.invite = path.substring(8);
-        }, new Outcome() {
+        }, linkOutcome(origin, path));
+    }
+
+    private Outcome linkOutcome(Uri origin, String path) {
+        return new Outcome() {
             @Override
             public void signedIn(JSObject auth) {
                 auth.put("continuation_path", path);
@@ -220,25 +338,36 @@ public class NativeAuthPlugin extends Plugin {
 
             @Override
             public void failed(String message) {
-                showMessage("Couldn't sign in", message);
+                showMessage(getContext().getString(R.string.signin_failed_title), message);
             }
-        });
+        };
     }
 
     /** A browser handoff creates an account without replacing a saved one. */
     private void adopt(JSObject auth, Uri origin) {
         new Thread(() -> {
-            try {
-                String name = ServerConfigPlugin.fetchName(origin.toString());
-                final String serverId = ServerConfigPlugin.addAndActivate(
-                    getContext(), origin.toString(), name != null ? name : origin.getHost());
-                main.post(() -> {
+            String fetched = ServerConfigPlugin.fetchName(origin.toString());
+            String name = fetched != null ? fetched : origin.getHost();
+            CallGuard.confirmLeave(getActivity(), name, () -> {
+                try {
+                    String serverId = ServerConfigPlugin.addAndActivate(getContext(), origin.toString(), name);
                     pendingAuth.put(serverId, auth);
                     getActivity().recreate();
-                });
-            } catch (Exception e) {
-                main.post(() -> showMessage("Couldn't sign in", "Couldn't add that server."));
-            }
+                } catch (Exception e) {
+                    showMessage(getContext().getString(R.string.signin_failed_title), "Couldn't add that server.");
+                }
+            }, () -> {
+                // Staying in the call: the sign-in still happened, so the account
+                // is added for later instead of throwing the session away.
+                String before = ServerConfigPlugin.activeServerId(getContext());
+                try {
+                    String serverId = ServerConfigPlugin.addAndActivate(getContext(), origin.toString(), name);
+                    pendingAuth.put(serverId, auth);
+                } catch (Exception ignored) {
+                    // Then it's simply not added.
+                }
+                if (before != null) ServerConfigPlugin.activate(getContext(), before);
+            });
         }).start();
     }
 
@@ -256,6 +385,12 @@ public class NativeAuthPlugin extends Plugin {
     // --- The handoff
 
     private void run(String base, boolean confirmHost, Report setup, Outcome outcome) {
+        // An Auth Tab gone with the old process may never report back; a new
+        // sign-in the user starts wins over it.
+        if (current != null && current.restored) {
+            current = null;
+            forgetPersisted();
+        }
         if (current != null) {
             outcome.failed("A sign-in is already in progress.");
             return;
@@ -319,9 +454,10 @@ public class NativeAuthPlugin extends Plugin {
         Uri url = builder.build();
         String provider = CustomTabsClient.getPackageName(getContext(), null);
         handoff.inBrowser = true;
+        handoff.viaAuthTab = provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider);
+        persist(handoff);
         try {
-            if (provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider)) {
-                handoff.viaAuthTab = true;
+            if (handoff.viaAuthTab) {
                 AuthTabIntent tab = new AuthTabIntent.Builder().build();
                 tab.intent.setPackage(provider);
                 tab.launch(authTab, url, SCHEME);
@@ -337,6 +473,10 @@ public class NativeAuthPlugin extends Plugin {
 
     private void onAuthTabResult(AuthTabIntent.AuthResult result) {
         Handoff handoff = current;
+        if (handoff == null && result.resultCode == AuthTabIntent.RESULT_OK) {
+            showInterrupted();
+            return;
+        }
         if (handoff == null || !handoff.viaAuthTab) return;
         if (result.resultCode == AuthTabIntent.RESULT_OK && result.resultUri != null) {
             if (!onCallback(result.resultUri)) {
@@ -450,6 +590,7 @@ public class NativeAuthPlugin extends Plugin {
         main.post(() -> {
             if (current != handoff) return;
             current = null;
+            forgetPersisted();
             report.to(handoff);
         });
     }
@@ -457,6 +598,7 @@ public class NativeAuthPlugin extends Plugin {
     // --- Plumbing
 
     private void showMessage(String title, String message) {
+        if (getActivity().isFinishing() || getActivity().isDestroyed()) return;
         new AlertDialog.Builder(getActivity())
             .setTitle(title)
             .setMessage(message)

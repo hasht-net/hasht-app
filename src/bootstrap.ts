@@ -1,4 +1,3 @@
-import '@fontsource-variable/manrope';
 import { ServerConfig, type ServerEntry } from './plugins/serverConfig';
 
 // hasht-desktop's picker.js mirrors this file. The usernames, default and "+"
@@ -16,6 +15,7 @@ const serversEl = el<HTMLUListElement>('servers');
 const addSection = el('add-section');
 const addToggle = el<HTMLButtonElement>('add-toggle');
 const errorEl = el('error');
+const retryBtn = el<HTMLButtonElement>('retry');
 const urlInput = el<HTMLInputElement>('url');
 const nameInput = el<HTMLInputElement>('name');
 const hostedBtn = el<HTMLButtonElement>('hosted-connect');
@@ -49,6 +49,7 @@ window.visualViewport?.addEventListener('resize', revealFocusedInput);
 function selectCard(card: HTMLElement | null) {
   for (const other of document.querySelectorAll('.card')) {
     other.classList.toggle('selected', other === card);
+    other.querySelector('.card-head')?.setAttribute('aria-expanded', String(other === card));
   }
 }
 
@@ -70,23 +71,83 @@ function setAdding(open: boolean) {
 }
 addToggle.addEventListener('click', () => setAdding(!adding));
 
-async function withBusy(btn: HTMLButtonElement, fn: () => Promise<void>) {
+// One native action at a time across the picker: a second tap would connect
+// twice, or add another entry while the first probe is still out.
+let busy = false;
+let restoreLabel: (() => void) | undefined;
+
+function setBusy(on: boolean) {
+  busy = on;
+  hostedBtn.disabled = on;
+  selfhostedBtn.disabled = on;
+}
+
+function release() {
+  restoreLabel?.();
+  restoreLabel = undefined;
+  setBusy(false);
+}
+
+/** Shows `button` as working, in place of `label`'s content. Returns the undo. */
+function showConnecting(button: HTMLButtonElement, label: HTMLElement): () => void {
+  const idle = [...label.childNodes];
+  const ariaLabel = button.getAttribute('aria-label');
+  label.replaceChildren('Connecting…');
+  button.removeAttribute('aria-label');
+  button.setAttribute('aria-busy', 'true');
+  return () => {
+    label.replaceChildren(...idle);
+    if (ariaLabel !== null) button.setAttribute('aria-label', ariaLabel);
+    button.removeAttribute('aria-busy');
+  };
+}
+
+function message(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+/**
+ * Pass `connecting` for actions that end by loading a server. `connect` and
+ * `add` resolve before the new document replaces this one, so success leaves
+ * the picker busy.
+ */
+async function withBusy(
+  fn: () => Promise<unknown>,
+  connecting?: { button: HTMLButtonElement; label?: HTMLElement },
+) {
+  if (busy) return;
+  setBusy(true);
   errorEl.textContent = '';
-  btn.disabled = true;
+  if (connecting) restoreLabel = showConnecting(connecting.button, connecting.label ?? connecting.button);
   try {
     await fn();
+    if (!connecting) release();
   } catch (error) {
-    errorEl.textContent = error instanceof Error ? error.message : "Couldn't reach that server.";
-  } finally {
-    btn.disabled = false;
+    release();
+    errorEl.textContent = message(error, connecting ? "Couldn't reach that server." : "Couldn't save that change.");
   }
 }
 
 /** Bare host → https://host. Throws on input no amount of guessing fixes. */
 function normalize(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
+  const trimmed = raw.trim();
   if (!trimmed) throw new Error("Enter your server's address.");
-  const url = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  const invalid = "That doesn't look like a valid address.";
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    throw new Error(invalid);
+  }
+  // Chromium percent-encodes a space in a host instead of throwing.
+  if (url.hostname.includes('%')) throw new Error(invalid);
+  // Release Android blocks cleartext and iOS ATS only lets it reach local
+  // addresses, so http would work for some people and not others.
+  if (url.protocol !== 'https:') throw new Error('Hasht needs an https:// address.');
+  // Only the origin is saved; dropping a path silently would load the wrong thing.
+  if (!/^\/*$/.test(url.pathname)) {
+    throw new Error('Enter just the server address. Addresses with a path aren’t supported.');
+  }
   return url.origin;
 }
 
@@ -95,20 +156,19 @@ async function addServer(rawUrl: string, name?: string) {
   // Native, not fetch — see ServerConfigPlugin.probe.
   const { name: instanceName } = await ServerConfig.probe({ url: origin });
   await ServerConfig.add({ url: origin, name: name ?? instanceName });
-  setAdding(false);
 }
 
 hostedBtn.addEventListener('click', () =>
-  withBusy(hostedBtn, () => addServer(HOSTED_URL, HOSTED_NAME)),
+  void withBusy(() => addServer(HOSTED_URL, HOSTED_NAME), { button: hostedBtn }),
 );
 
 selfhostedForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  void withBusy(selfhostedBtn, async () => {
+  void withBusy(async () => {
     await addServer(urlInput.value, nameInput.value.trim() || undefined);
     urlInput.value = '';
     nameInput.value = '';
-  });
+  }, { button: selfhostedBtn });
 });
 
 function h<K extends keyof HTMLElementTagNameMap>(
@@ -154,9 +214,13 @@ function renderServer(server: ServerEntry, activeId: string | null, defaultId: s
     'aria-label',
     `${server.name}, ${server.displayName ? `${server.displayName}, ` : ''}${accountLabel(server)}, ${new URL(server.url).host}${isDefault ? ', default' : ''}`,
   );
-  meta.addEventListener('click', () => void ServerConfig.connect({ id: server.id }));
+  meta.addEventListener('click', () =>
+    void withBusy(() => ServerConfig.connect({ id: server.id }), { button: meta, label: sub }),
+  );
 
   const more = button('icon-btn more', '', () => {
+    // Re-rendering would drop the busy row's "Connecting…".
+    if (busy) return;
     openRow = openRow === server.id ? null : server.id;
     void refresh();
   });
@@ -176,15 +240,17 @@ function renderActions(server: ServerEntry, isDefault: boolean): HTMLElement {
   const actions = h('div', 'actions');
   const close = () => {
     openRow = null;
-    void refresh();
+    return refresh();
   };
 
   const showMain = () => {
     actions.replaceChildren(
-      button('chip', isDefault ? 'Remove default' : 'Make default', async () => {
-        await ServerConfig.setDefault({ id: isDefault ? null : server.id });
-        close();
-      }),
+      button('chip', isDefault ? 'Remove default' : 'Make default', () =>
+        void withBusy(async () => {
+          await ServerConfig.setDefault({ id: isDefault ? null : server.id });
+          await close();
+        }),
+      ),
       button('chip', 'Rename', showRename),
       button('chip danger', 'Remove', showRemove),
     );
@@ -198,12 +264,14 @@ function renderActions(server: ServerEntry, isDefault: boolean): HTMLElement {
     const save = h('button', 'chip primary-chip', 'Save');
     save.type = 'submit';
     form.append(input, save, button('chip', 'Cancel', showMain));
-    form.addEventListener('submit', async (event) => {
+    form.addEventListener('submit', (event) => {
       event.preventDefault();
       const name = input.value.trim();
       if (!name) return;
-      await ServerConfig.rename({ id: server.id, name });
-      close();
+      void withBusy(async () => {
+        await ServerConfig.rename({ id: server.id, name });
+        await close();
+      });
     });
     actions.replaceChildren(form);
     input.focus();
@@ -213,10 +281,12 @@ function renderActions(server: ServerEntry, isDefault: boolean): HTMLElement {
   const showRemove = () => {
     actions.replaceChildren(
       h('p', 'confirm', `Remove ${server.name} from this device? You'll need to sign in again to add it back.`),
-      button('chip danger-fill', 'Remove', async () => {
-        await ServerConfig.remove({ id: server.id });
-        close();
-      }),
+      button('chip danger-fill', 'Remove', () =>
+        void withBusy(async () => {
+          await ServerConfig.remove({ id: server.id });
+          await close();
+        }),
+      ),
       button('chip', 'Cancel', showMain),
     );
   };
@@ -225,20 +295,33 @@ function renderActions(server: ServerEntry, isDefault: boolean): HTMLElement {
   return actions;
 }
 
+let listed = false;
 async function refresh() {
-  let servers: ServerEntry[] = [];
-  let activeId: string | null = null;
-  let defaultId: string | null = null;
+  let result: Awaited<ReturnType<typeof ServerConfig.list>>;
   try {
-    ({ servers, activeId, defaultId = null } = await ServerConfig.list());
+    result = await ServerConfig.list();
   } catch (error) {
-    // Without the native half there is nothing to connect to, and a silent
-    // failure leaves a half-drawn wizard with no explanation.
-    errorEl.textContent = `Native bridge unavailable: ${
-      error instanceof Error ? error.message : String(error)
-    }`;
+    // E.g. iOS before the first unlock. The saved servers aren't gone, so no
+    // first-run cards: connecting from those would add a duplicate.
+    if (!listed) {
+      headline.textContent = 'Hasht';
+      tagline.textContent = '';
+      serversSection.hidden = true;
+      addSection.hidden = true;
+    }
+    errorEl.textContent = message(error, "Couldn't load your servers.");
+    retryBtn.hidden = false;
+    return;
+  } finally {
+    document.documentElement.classList.remove('loading');
+  }
+  listed = true;
+  if (!retryBtn.hidden) {
+    retryBtn.hidden = true;
+    errorEl.textContent = '';
   }
 
+  const { servers, activeId, defaultId = null } = result;
   const hasServers = servers.length > 0;
 
   serversSection.hidden = !hasServers;
@@ -251,7 +334,7 @@ async function refresh() {
 
   // On first run, nudge toward the hosted option.
   if (!hasServers && !document.querySelector('.card.selected')) {
-    el('card-hosted').classList.add('selected');
+    selectCard(el('card-hosted'));
   }
 
   if (openRow && !servers.some((s) => s.id === openRow)) openRow = null;
@@ -273,5 +356,24 @@ async function paintBars() {
 }
 dark.addEventListener('change', () => void paintBars());
 void paintBars();
+
+retryBtn.addEventListener('click', () => {
+  errorEl.textContent = '';
+  void refresh();
+});
+document.addEventListener('visibilitychange', () => {
+  // Not mid-action or mid-edit: re-rendering would drop the pending state or a
+  // half-typed name.
+  if (document.visibilityState !== 'visible' || busy || serversEl.querySelector('.rename, .confirm')) return;
+  void refresh();
+});
+// History can bring this same document back (iOS edge swipe), still busy from
+// the connect that left it.
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  release();
+  setAdding(false);
+  void refresh();
+});
 
 void refresh();

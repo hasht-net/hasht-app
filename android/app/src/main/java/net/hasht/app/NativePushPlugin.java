@@ -23,6 +23,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
@@ -40,6 +41,9 @@ import org.json.JSONObject;
 )
 public class NativePushPlugin extends Plugin {
     private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /** Registration waits on FCM and the relay; reads must still clear meanwhile. */
+    private static final ExecutorService network = Executors.newSingleThreadExecutor();
+    private static final int TOKEN_TIMEOUT_SECONDS = 20;
 
     /** A tapped notification's path, waiting for its instance's page to load. */
     private static String pendingTapUrl;
@@ -130,9 +134,10 @@ public class NativePushPlugin extends Plugin {
         }
         String relay = call.getString("relayUrl");
         Context context = getContext();
-        executor.execute(() -> {
+        network.execute(() -> {
             try {
-                String token = Tasks.await(FirebaseMessaging.getInstance().getToken());
+                String token = Tasks.await(FirebaseMessaging.getInstance().getToken(),
+                    TOKEN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 PushStore.setToken(context, token);
                 PushStore.Registration reg = PushRelay.register(context, origin, relay, token, backendOrigin);
                 JSObject result = new JSObject();
@@ -216,7 +221,7 @@ public class NativePushPlugin extends Plugin {
             gone = PushRelay.dropLocal(context, origin);
             PushNotifications.forget(context, origin);
         }
-        executor.execute(() -> PushRelay.deleteRegistrations(gone));
+        network.execute(() -> PushRelay.deleteRegistrations(gone));
     }
 
     static String activeBackendOrigin(Context context) {
@@ -240,9 +245,16 @@ public class NativePushPlugin extends Plugin {
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
+        String before = ServerConfigPlugin.activeServerId(getContext());
         if (takeTap(getContext(), intent)) {
+            String after = ServerConfigPlugin.activeServerId(getContext());
             // The bridge is bound to the old origin; rebuild it on the new one.
-            getActivity().runOnUiThread(() -> getActivity().recreate());
+            CallGuard.confirmLeave(getActivity(), ServerConfigPlugin.serverName(getContext(), after),
+                () -> getActivity().recreate(),
+                () -> {
+                    pendingTapUrl = null;
+                    if (before != null) ServerConfigPlugin.activate(getContext(), before);
+                });
         } else {
             deliverPendingTap();
         }

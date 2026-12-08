@@ -88,6 +88,9 @@ class NotificationService: UNNotificationServiceExtension {
         // alert. Persisted reads still suppress foreground alerts and make a
         // delayed covered background alert quiet; the next repair removes it.
         let center = UNUserNotificationCenter.current()
+        // iOS may suspend the extension once it delivers, so wait (briefly) for this.
+        let cleanup = DispatchGroup()
+        cleanup.enter()
         center.getDeliveredNotifications { delivered in
             let snapshot = try? PushReadState.shared?.snapshot(account: message.key)
             let ids = delivered.filter { note in
@@ -96,17 +99,28 @@ class NotificationService: UNNotificationServiceExtension {
                 return snapshot?.suppresses(tag: info["tag"] as? String,
                     ids: info["ids"] as? [String] ?? [], created: info["created"] as? Double) ?? false
             }.map { $0.request.identifier }
+            guard !ids.isEmpty else { return cleanup.leave() }
             center.removeDeliveredNotifications(withIdentifiers: ids)
+            // Removal is asynchronous; a later query answers once it was received.
+            center.getDeliveredNotifications { _ in cleanup.leave() }
         }
-        guard let url = message.imageURL else { return delivery.finish("text") }
+        guard let url = message.imageURL else {
+            let bound = DispatchWorkItem { delivery.finish("text") }
+            delivery.onFinish { bound.cancel() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5, execute: bound)
+            cleanup.notify(queue: .global()) { delivery.finish("text") }
+            return
+        }
         // Optional media must not hold readable text for the OS's ~30s budget.
         let deadline = DispatchWorkItem { delivery.finish("image-deadline") }
         delivery.onFinish { deadline.cancel() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: deadline)
         let task = Self.attachment(from: url) { attachment in
-            delivery.finish(attachment == nil ? "image-failed" : "image") { content in
+            // Attach now, so the deadline keeps the image if cleanup is slow.
+            delivery.update { content in
                 if let attachment { content.attachments = [attachment] }
             }
+            cleanup.notify(queue: .global()) { delivery.finish(attachment == nil ? "image-failed" : "image") }
         }
         delivery.onFinish { task.cancel() }
         task.resume()

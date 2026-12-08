@@ -54,20 +54,37 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static let serversKey = "net.hasht.app.servers"
     private static let activeKey = "net.hasht.app.activeServerId"
+    private static let themeKey = "net.hasht.app.theme"
     private var cleanups: [UUID: AccountRemoval] = [:]
+
+    // Read per navigation response, from the bridge queue and main alike, so
+    // both are cached and every write goes through `store`. Recursive: a
+    // read-modify-write holds it across the getter and the setter.
+    private let store = NSRecursiveLock()
+    private var cachedRemoved: [[String: String]]?
+    private var cachedServers: [ServerEntry]?
+
+    /// Nil (and not cached) while the Keychain is locked.
     private var removedAccounts: [[String: String]]? {
-        ShareSession.removedAccounts()
+        store.lock(); defer { store.unlock() }
+        if cachedRemoved == nil { cachedRemoved = ShareSession.removedAccounts() }
+        return cachedRemoved
     }
 
     private static let defaultKey = "net.hasht.app.defaultServerId"
 
     private var servers: [ServerEntry] {
         get {
+            store.lock(); defer { store.unlock() }
+            if let cachedServers { return cachedServers }
             // Do not hydrate saved auth while the Keychain is unavailable.
             guard let removedAccounts else { return [] }
             guard let data = UserDefaults.standard.data(forKey: Self.serversKey),
                   let decoded = try? JSONDecoder().decode([ServerEntry].self, from: data)
-            else { return [] }
+            else {
+                cachedServers = []
+                return []
+            }
             var migrated = decoded
             var claimed = Set<String>()
             for index in migrated.indices {
@@ -81,12 +98,42 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             if decoded.contains(where: { $0.legacySession == nil }) {
                 UserDefaults.standard.set(try? JSONEncoder().encode(migrated), forKey: Self.serversKey)
             }
-            return migrated.filter { entry in !removedAccounts.contains { $0["id"] == entry.id } }
+            let visible = migrated.filter { entry in !removedAccounts.contains { $0["id"] == entry.id } }
+            cachedServers = visible
+            return visible
         }
         set {
+            store.lock(); defer { store.unlock() }
             guard let removedAccounts else { return }
-            UserDefaults.standard.set(try? JSONEncoder().encode(newValue.filter { entry in !removedAccounts.contains { $0["id"] == entry.id } }), forKey: Self.serversKey)
+            let visible = newValue.filter { entry in !removedAccounts.contains { $0["id"] == entry.id } }
+            UserDefaults.standard.set(try? JSONEncoder().encode(visible), forKey: Self.serversKey)
+            cachedServers = visible
         }
+    }
+
+    private func updateServers(_ transform: ([ServerEntry]) -> [ServerEntry]) {
+        store.lock(); defer { store.unlock() }
+        servers = transform(servers)
+    }
+
+    private func rememberRemovedAccount(_ entry: [String: String]) -> Bool {
+        store.lock(); defer { store.unlock() }
+        let saved = ShareSession.rememberRemovedAccount(entry)
+        cachedRemoved = nil
+        cachedServers = nil
+        return saved
+    }
+
+    /// Set once `load()` has put `PickerCallGate` in front of the bridge.
+    private var pickerGated = false
+
+    /// Fails closed if the gate could not be installed.
+    private func requirePicker(_ call: CAPPluginCall) -> Bool {
+        guard pickerGated else {
+            call.reject("Only the server picker can do that.", "FORBIDDEN")
+            return false
+        }
+        return true
     }
 
     private var appShortcuts: AppShortcutsPlugin? {
@@ -110,6 +157,11 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     override public func load() {
+        // Before anything can load a server page.
+        if let capacitor = bridge as? CapacitorBridge {
+            PickerCallGate.install(in: capacitor.webViewDelegationHandler, pickerOrigins: pickerOrigins)
+            pickerGated = true
+        }
         // The shared Keychain can survive uninstall; never expose an old share session.
         ShareSession.save(nil)
         // Universal links, the Smart App Banner (an https URL through
@@ -143,6 +195,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     /// `capacitor://localhost`, and no instance will have that scheme in its
     /// `CORS_ALLOWED_ORIGINS`.
     @objc func probe(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         guard let raw = call.getString("url"),
               let base = URL(string: raw),
               let health = URL(string: "/api/health", relativeTo: base)
@@ -332,6 +385,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func list(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         guard removedAccounts != nil else {
             call.reject("Unlock your device to access saved servers.")
             return
@@ -355,17 +409,18 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func setAccount(id: String, username: String?, displayName: String?) {
-        servers = servers.map {
+        updateServers { $0.map {
             guard $0.id == id else { return $0 }
             var entry = $0
             if entry.username != username { attachmentGeneration.invalidate() }
             entry.username = username
             entry.displayName = username == nil ? nil : displayName
             return entry
-        }
+        } }
     }
 
     @objc func setDefault(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         let id = call.getString("id")
         if let id, !servers.contains(where: { $0.id == id }) {
             call.reject("unknown server")
@@ -376,6 +431,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func add(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         guard removedAccounts != nil else {
             call.reject("Unlock your device to access saved servers.")
             return
@@ -474,11 +530,12 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func append(url: String, name: String) -> ServerEntry {
         let entry = ServerEntry(id: UUID().uuidString, url: url, name: name, legacySession: false)
-        servers.append(entry)
+        updateServers { $0 + [entry] }
         return entry
     }
 
     @objc func connect(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         attachmentGeneration.invalidate()
         guard let id = call.getString("id"), let entry = servers.first(where: { $0.id == id }) else {
             call.reject("unknown server")
@@ -490,6 +547,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func remove(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         attachmentGeneration.invalidate()
         guard let id = call.getString("id") else {
             call.reject("id is required")
@@ -502,11 +560,11 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         let key = entry.legacySession == true ? "chat_auth" : "hasht.account.\(id).auth"
         let origin = Self.originKey(url)
         // Write the tombstone first: stale account reports cannot resurrect it.
-        guard ShareSession.rememberRemovedAccount(["id": id, "origin": origin, "key": key]) else {
+        guard rememberRemovedAccount(["id": id, "origin": origin, "key": key]) else {
             call.reject("Could not save server removal. Unlock your device and try again.")
             return
         }
-        servers = servers.filter { $0.id != id }
+        updateServers { $0.filter { $0.id != id } }
         appShortcuts?.forget(entry: id)
         let pushKey = entry.legacySession == true ? origin : id
         if let push = bridge?.plugin(withName: "NativePush") as? NativePushPlugin {
@@ -528,6 +586,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func rename(_ call: CAPPluginCall) {
+        guard requirePicker(call) else { return }
         guard let id = call.getString("id"),
               let name = call.getString("name")?.trimmingCharacters(in: .whitespaces),
               !name.isEmpty
@@ -535,12 +594,12 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("id and a non-empty name are required")
             return
         }
-        servers = servers.map {
+        updateServers { $0.map {
             guard $0.id == id else { return $0 }
             var entry = $0
             entry.name = name
             return entry
-        }
+        } }
         call.resolve()
     }
 
@@ -551,15 +610,39 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     /// about, still reaches the status bar.
     @objc func setTheme(_ call: CAPPluginCall) {
         let dark = call.getString("theme") == "dark"
-        let color = UIColor(hex: call.getString("color") ?? (dark ? "#131417" : "#ffffff"))
+        let hex = call.getString("color").flatMap { UIColor(hex: $0) != nil ? $0 : nil }
         DispatchQueue.main.async { [weak self] in
-            guard let controller = self?.bridge?.viewController else { return }
-            controller.view.backgroundColor = color
-            self?.webView?.backgroundColor = color
-            self?.webView?.scrollView.backgroundColor = color
-            (controller as? MainViewController)?.setStatusBarDark(dark)
+            guard let self, let controller = self.bridge?.viewController as? MainViewController else { return }
+            controller.applyTheme(Self.theme(dark: dark, hex: hex))
+            // Replayed at launch so a cold start into this server doesn't
+            // open in the wrong colors. The picker reports its own every time.
+            if let page = self.webView?.url, !self.isPicker(page), let id = self.activeId {
+                var saved: [String: Any] = ["id": id, "dark": dark]
+                if let hex { saved["color"] = hex }
+                UserDefaults.standard.set(saved, forKey: Self.themeKey)
+            }
         }
         call.resolve()
+    }
+
+    private var pickerOrigins: Set<String> {
+        guard let config = bridge?.config else { return [] }
+        return [Self.originKey(config.localURL), Self.originKey(config.serverURL)]
+    }
+
+    func isPicker(_ url: URL) -> Bool { pickerOrigins.contains(Self.originKey(url)) }
+
+    private static func theme(dark: Bool, hex: String?) -> NativeTheme {
+        NativeTheme(dark: dark, color: hex.flatMap { UIColor(hex: $0) } ?? (dark ? NativeTheme.darkColor : NativeTheme.lightColor))
+    }
+
+    /// The last theme the active server's page reported, if any.
+    static func savedTheme() -> NativeTheme? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: themeKey),
+              let id = saved["id"] as? String, id == UserDefaults.standard.string(forKey: activeKey),
+              let dark = saved["dark"] as? Bool
+        else { return nil }
+        return theme(dark: dark, hex: saved["color"] as? String)
     }
 
     /// Links the user taps that leave the instance open per `LinkOpener`
@@ -735,17 +818,85 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 }
 
-private extension UIColor {
+/// What the page last reported for the chrome around it.
+struct NativeTheme {
+    /// The frontend's own `bg-primary`. Until a page reports its theme the
+    /// app follows the system with these, as the launch screen does (the
+    /// `AppBackground` color asset; keep the two in step).
+    static let lightColor = UIColor.white
+    static let darkColor = UIColor(hex: "#131417")!
+    static let system = UIColor { $0.userInterfaceStyle == .dark ? darkColor : lightColor }
+
+    let dark: Bool
+    let color: UIColor
+}
+
+extension UIColor {
     /// `#rrggbb` only — the one form the frontend's token table emits.
-    convenience init(hex: String) {
-        var value: UInt64 = 0
-        Scanner(string: hex.hasPrefix("#") ? String(hex.dropFirst()) : hex).scanHexInt64(&value)
+    convenience init?(hex: String) {
+        let digits = hex.hasPrefix("#") ? hex.dropFirst() : Substring(hex)
+        guard digits.count == 6, digits.allSatisfy(\.isHexDigit), let value = UInt32(digits, radix: 16) else { return nil }
         self.init(
             red: CGFloat((value >> 16) & 0xFF) / 255,
             green: CGFloat((value >> 8) & 0xFF) / 255,
             blue: CGFloat(value & 0xFF) / 255,
             alpha: 1
         )
+    }
+}
+
+/// Picker-only `ServerConfig` methods answer only the bundled picker's own
+/// document. `allowNavigation` is `*`, so without this a server, or any page
+/// it redirects through, could read, add or switch the user's servers.
+///
+/// Checked against the frame that sent the call, which a page can't forge,
+/// rather than `webView.url`, which already names the next page while the
+/// last one's calls are still queued.
+final class PickerCallGate: NSObject, WKScriptMessageHandler {
+    static let pickerOnly: Set<String> = ["list", "add", "remove", "rename", "setDefault", "connect", "probe"]
+    private static let name = "bridge"
+
+    private let capacitor: WebViewDelegationHandler
+    private let pickerOrigins: Set<String>
+
+    private init(capacitor: WebViewDelegationHandler, pickerOrigins: Set<String>) {
+        self.capacitor = capacitor
+        self.pickerOrigins = pickerOrigins
+    }
+
+    /// Replaces Capacitor's message handler with this one in front of it.
+    static func install(in capacitor: WebViewDelegationHandler, pickerOrigins: Set<String>) {
+        let controller = capacitor.contentController
+        controller.removeScriptMessageHandler(forName: name)
+        controller.add(PickerCallGate(capacitor: capacitor, pickerOrigins: pickerOrigins), name: name)
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let body = message.body as? [String: Any], body["type"] as? String == "message",
+           body["pluginId"] as? String == "ServerConfig",
+           let method = body["methodName"] as? String, Self.pickerOnly.contains(method),
+           !fromPicker(message.frameInfo) {
+            reject(message, method: method, callbackId: body["callbackId"] as? String ?? "")
+            return
+        }
+        capacitor.userContentController(controller, didReceive: message)
+    }
+
+    private func fromPicker(_ frame: WKFrameInfo) -> Bool {
+        let origin = frame.securityOrigin
+        let port = origin.port == 0 ? "" : ":\(origin.port)"
+        return frame.isMainFrame && pickerOrigins.contains("\(origin.protocol)://\(origin.host)\(port)".lowercased())
+    }
+
+    /// Settles the caller's promise the way the bridge would, in its own frame.
+    private func reject(_ message: WKScriptMessage, method: String, callbackId: String) {
+        let result: [String: Any] = [
+            "callbackId": callbackId, "pluginId": "ServerConfig", "methodName": method, "success": false,
+            "error": ["message": "Only the server picker can do that.", "code": "FORBIDDEN"]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: result),
+              let json = String(data: data, encoding: .utf8) else { return }
+        message.webView?.evaluateJavaScript("window.Capacitor?.fromNative?.(\(json))", in: message.frameInfo, in: .page)
     }
 }
 

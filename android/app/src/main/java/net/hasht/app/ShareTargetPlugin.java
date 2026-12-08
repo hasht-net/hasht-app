@@ -101,8 +101,15 @@ public class ShareTargetPlugin extends Plugin {
             return;
         }
         // Left over from a share that was never sent before the process died.
+        // Off the main thread, on the copier: it runs in order, so this
+        // finishes before the copy capture() queues next can create its dir.
+        boolean stale;
         synchronized (lock) {
-            if (pending == null && served.isEmpty()) deleteTree(new File(context.getCacheDir(), CACHE_DIR));
+            stale = pending == null && served.isEmpty();
+        }
+        if (stale) {
+            File root = new File(context.getCacheDir(), CACHE_DIR);
+            copier.execute(() -> deleteTree(root));
         }
         capture(context, intent);
     }
