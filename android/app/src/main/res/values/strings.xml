@@ -12,5 +12,20 @@
     <string name="notification_push_recovery">Open Hasht to catch up</string>
     <string name="notification_channel_messages">Messages</string>
     <string name="shortcut_snooze">Snooze notifications</string>
+    <string name="recovery_retry">Retry</string>
+    <string name="recovery_servers">Back to servers</string>
+    <string name="recovery_connecting">Connecting to %1$s…</string>
+    <string name="recovery_failed">Couldn\'t load %1$s.\n%2$s</string>
+    <string name="recovery_http_error">The server returned HTTP %1$d.</string>
+    <string name="recovery_unreachable">Check the address and your connection.</string>
+    <string name="recovery_insecure">The server\'s secure connection could not be verified.</string>
+    <string name="recovery_timeout">The server took too long to load.</string>
+    <string name="recovery_crashed">The page stopped unexpectedly.</string>
+    <string name="call_leave_title">Leave the call?</string>
+    <string name="call_leave_message">Leave the call and switch to %1$s?</string>
+    <string name="call_leave_confirm">Leave and switch</string>
+    <string name="call_leave_cancel">Stay in call</string>
+    <string name="signin_failed_title">Couldn\'t sign in</string>
+    <string name="signin_interrupted">Sign-in was interrupted. Try again.</string>
     <string name="asset_statements" translatable="false">[{\"include\": \"https://chat.hasht.net/.well-known/assetlinks.json\"}]</string>
 </resources>

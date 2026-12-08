@@ -22,10 +22,10 @@ for _ in 0..<500 {
             delivery.finish(index == 1 ? "deadline" : "expiry")
         }
     }
-    assert(results.count == 1)
-    assert(results[0].0 == (results[0].1 == "image" ? "preview+image" : "preview"))
-    assert(cancellations == 1)
-    assert(!delivery.pending)
+    precondition(results.count == 1)
+    precondition(results[0].0 == (results[0].1 == "image" ? "preview+image" : "preview"))
+    precondition(cancellations == 1)
+    precondition(!delivery.pending)
 }
 
 // Late callbacks must not mutate the reference already handed to the OS.
@@ -35,10 +35,10 @@ let delivery = NotificationDelivery(content: Content()) { content, _ in delivere
 delivery.finish("deadline")
 delivery.update { $0.text = "late decryption" }
 delivery.finish("image") { $0.text = "late image" }
-assert(delivered?.text == "preview")
+precondition(delivered?.text == "preview")
 var cancelledLateTask = false
 delivery.onFinish { cancelledLateTask = true }
-assert(cancelledLateTask)
+precondition(cancelledLateTask)
 
 // Cancellation and delivery callbacks can reenter without deadlocking.
 var reentrant: NotificationDelivery<String>!

@@ -23,6 +23,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
@@ -40,6 +41,9 @@ import org.json.JSONObject;
 )
 public class NativePushPlugin extends Plugin {
     private static final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /** Registration waits on FCM and the relay; reads must still clear meanwhile. */
+    private static final ExecutorService network = Executors.newSingleThreadExecutor();
+    private static final int TOKEN_TIMEOUT_SECONDS = 20;
 
     /** A tapped notification's path, waiting for its instance's page to load. */
     private static String pendingTapUrl;
@@ -130,9 +134,10 @@ public class NativePushPlugin extends Plugin {
         }
         String relay = call.getString("relayUrl");
         Context context = getContext();
-        executor.execute(() -> {
+        network.execute(() -> {
             try {
-                String token = Tasks.await(FirebaseMessaging.getInstance().getToken());
+                String token = Tasks.await(FirebaseMessaging.getInstance().getToken(),
+                    TOKEN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 PushStore.setToken(context, token);
                 PushStore.Registration reg = PushRelay.register(context, origin, relay, token, backendOrigin);
                 JSObject result = new JSObject();
@@ -216,7 +221,7 @@ public class NativePushPlugin extends Plugin {
             gone = PushRelay.dropLocal(context, origin);
             PushNotifications.forget(context, origin);
         }
-        executor.execute(() -> PushRelay.deleteRegistrations(gone));
+        network.execute(() -> PushRelay.deleteRegistrations(gone));
     }
 
     static String activeBackendOrigin(Context context) {
@@ -234,39 +239,58 @@ public class NativePushPlugin extends Plugin {
      * switches to that instance, so the activity comes up on the right origin.
      */
     static void prepareLaunch(Activity activity) {
-        takeTap(activity, activity.getIntent());
+        Tap tap = readTap(activity, activity.getIntent());
+        if (tap != null) tap.apply(activity);
     }
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
-        if (takeTap(getContext(), intent)) {
-            // The bridge is bound to the old origin; rebuild it on the new one.
-            getActivity().runOnUiThread(() -> getActivity().recreate());
+        Tap tap = readTap(getContext(), intent);
+        if (tap != null && tap.entry != null) {
+            // Nothing switches until the user agrees: the page still running
+            // would otherwise act for the tapped entry while the prompt is up.
+            CallGuard.confirmLeave(getActivity(), ServerConfigPlugin.serverName(getContext(), tap.entry), () -> {
+                tap.apply(getContext());
+                // The bridge is bound to the old origin; rebuild it on the new one.
+                getActivity().recreate();
+            });
         } else {
+            if (tap != null) tap.apply(getContext());
             deliverPendingTap();
         }
     }
 
-    /** Stashes the tap's path; true if it also switched the active server. */
-    private static boolean takeTap(Context context, Intent intent) {
-        if (intent == null) return false;
+    private static final class Tap {
+        /** The entry to switch to; null when the tap is for the active one. */
+        final String entry;
+        final String url;
+
+        Tap(String entry, String url) {
+            this.entry = entry;
+            this.url = url;
+        }
+
+        void apply(Context context) {
+            if (entry != null) ServerConfigPlugin.activate(context, entry);
+            pendingTapUrl = url;
+        }
+    }
+
+    /** Consumes a notification tap from the intent; null if there's none to act on. */
+    private static Tap readTap(Context context, Intent intent) {
+        if (intent == null) return null;
         String origin = intent.getStringExtra(PushNotifications.EXTRA_ORIGIN);
         String url = intent.getStringExtra(PushNotifications.EXTRA_URL);
-        if (origin == null || url == null) return false;
+        if (origin == null || url == null) return null;
         // Consumed: a recreate re-reads the intent and must not tap again.
         intent.removeExtra(PushNotifications.EXTRA_ORIGIN);
         intent.removeExtra(PushNotifications.EXTRA_URL);
 
-        if (origin.equals(activeAccountKey(context))) {
-            pendingTapUrl = url;
-            return false;
-        }
+        if (origin.equals(activeAccountKey(context))) return new Tap(null, url);
         String id = ServerConfigPlugin.serverIdForPushKey(context, origin);
-        if (id == null) return false; // The server was removed since.
-        ServerConfigPlugin.activate(context, id);
-        pendingTapUrl = url;
-        return true;
+        if (id == null) return null; // The server was removed since.
+        return new Tap(id, url);
     }
 
     /** Retained, so it reaches the page once it has loaded and listens. */

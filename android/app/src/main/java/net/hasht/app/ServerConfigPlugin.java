@@ -228,25 +228,71 @@ public class ServerConfigPlugin extends Plugin {
 
     private void open(DeepLinks.Target target, String id) {
         if (id.equals(activeId())) {
-            bridge.getWebView().loadUrl(target.url);
+            // Same entry, but loading the link still replaces the page holding a call.
+            CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> bridge.getWebView().loadUrl(target.url));
             return;
         }
-        setActiveId(id);
-        pendingLinkUrl = target.url;
-        restart();
+        CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> {
+            setActiveId(id);
+            pendingLinkUrl = target.url;
+            restart();
+        });
     }
 
     private void addAndOpen(DeepLinks.Target target) {
         new Thread(() -> {
-            String name = fetchName(target.origin);
-            try {
-                addAndActivate(getContext(), target.origin, name != null ? name : Uri.parse(target.origin).getHost());
-                pendingLinkUrl = target.url;
-                restart();
-            } catch (JSONException e) {
-                // Couldn't store it: the link just doesn't open.
-            }
+            String fetched = fetchName(target.origin);
+            String name = fetched != null ? fetched : Uri.parse(target.origin).getHost();
+            CallGuard.confirmLeave(getActivity(), name, () -> {
+                try {
+                    addAndActivate(getContext(), target.origin, name);
+                    pendingLinkUrl = target.url;
+                    restart();
+                } catch (JSONException e) {
+                    // Couldn't store it: the link just doesn't open.
+                }
+            });
         }).start();
+    }
+
+    /** The entry's label for prompts; null if it's gone. */
+    static String serverName(Context context, String id) {
+        JSONArray all = storedServers(context);
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject entry = all.optJSONObject(i);
+            if (entry != null && id != null && id.equals(entry.optString("id"))) return entry.optString("name", null);
+        }
+        return null;
+    }
+
+    static String activeServerId(Context context) {
+        return prefs(context).getString(KEY_ACTIVE, null);
+    }
+
+    /**
+     * Managing saved servers is the bundled picker's job alone. A remote page
+     * that got the bridge (the instance, or anything it navigated the webview
+     * to) must not list every account, add one, or remove one.
+     */
+    private boolean fromPicker(PluginCall call) {
+        if (bridge.getConfig().getServerUrl() == null) {
+            String url = currentUrl();
+            String local = bridge.getLocalUrl();
+            if (url != null && local != null && originKey(Uri.parse(url)).equals(originKey(Uri.parse(local)))) return true;
+        }
+        call.reject("Only the server picker can do that.", "FORBIDDEN");
+        return false;
+    }
+
+    /** WebView.getUrl() is main-thread only; plugin methods run on the bridge's thread. */
+    private String currentUrl() {
+        java.util.concurrent.FutureTask<String> task = new java.util.concurrent.FutureTask<>(() -> bridge.getWebView().getUrl());
+        getActivity().runOnUiThread(task);
+        try {
+            return task.get(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** The page reports who is signed in on the active entry; null names clear it. */
@@ -277,6 +323,7 @@ public class ServerConfigPlugin extends Plugin {
 
     @PluginMethod
     public void setDefault(PluginCall call) {
+        if (!fromPicker(call)) return;
         String id = call.getString("id");
         try {
             if (id != null && find(id) == null) {
@@ -335,22 +382,31 @@ public class ServerConfigPlugin extends Plugin {
 
     /**
      * The Capacitor config the activity should start the bridge with: the
-     * bundled config with server.url pointed at the active instance, or null
-     * when there is none and the bundled wizard should load instead.
+     * bundled config with server.url pointed at the active instance, or without
+     * one so the bundled wizard loads. Null only if it couldn't be written.
      *
      * Written to and reloaded from the app's file-space because CapConfig can
      * only be built from a Builder (which would silently drop every key we did
      * not re-list) or from a file. Round-tripping the real capacitor.config.json
      * keeps the two in sync on their own.
+     *
+     * The shared config's allowNavigation ['*'] is dropped here (picker too).
+     * Capacitor turns each entry into an origin rule for the bridge's message
+     * listener, and "https://*" either exposes plugins to every https page the
+     * webview reaches or, rejected as a rule, falls back to a JavaScript
+     * interface open to every frame. server.url alone scopes the bridge to the
+     * instance; HashtWebViewClient keeps other-origin redirects in the webview.
      */
     static CapConfig runtimeConfig(Context context) {
         String url = activeServerUrl(context);
-        if (url == null) return null;
         try {
             JSONObject config = new JSONObject(readAsset(context, "capacitor.config.json"));
             JSONObject server = config.optJSONObject("server");
             if (server == null) server = new JSONObject();
-            server.put("url", url);
+            server.remove("allowNavigation");
+            // An origin: Capacitor also uses server.url verbatim as an origin rule.
+            if (url != null) server.put("url", originKey(Uri.parse(url)));
+            else server.remove("url");
             config.put("server", server);
 
             File dir = context.getFilesDir();
@@ -444,6 +500,7 @@ public class ServerConfigPlugin extends Plugin {
      */
     @PluginMethod
     public void probe(PluginCall call) {
+        if (!fromPicker(call)) return;
         final String base = call.getString("url");
         if (base == null) {
             call.reject("That doesn't look like a valid address.");
@@ -518,6 +575,7 @@ public class ServerConfigPlugin extends Plugin {
 
     @PluginMethod
     public void list(PluginCall call) {
+        if (!fromPicker(call)) return;
         JSObject result = new JSObject();
         result.put("servers", servers());
         result.put("activeId", activeId());
@@ -528,6 +586,7 @@ public class ServerConfigPlugin extends Plugin {
 
     @PluginMethod
     public void add(PluginCall call) {
+        if (!fromPicker(call)) return;
         attachmentGeneration.incrementAndGet();
         String url = call.getString("url");
         Uri parsed = url == null ? null : Uri.parse(url);
@@ -562,6 +621,7 @@ public class ServerConfigPlugin extends Plugin {
 
     @PluginMethod
     public void connect(PluginCall call) {
+        if (!fromPicker(call)) return;
         attachmentGeneration.incrementAndGet();
         try {
             String id = call.getString("id");
@@ -712,6 +772,7 @@ public class ServerConfigPlugin extends Plugin {
 
     @PluginMethod
     public void remove(PluginCall call) {
+        if (!fromPicker(call)) return;
         attachmentGeneration.incrementAndGet();
         String id = call.getString("id");
         if (id == null) {
@@ -759,6 +820,11 @@ public class ServerConfigPlugin extends Plugin {
             @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view, android.webkit.WebResourceRequest request) {
                 return !origin.equals(originKey(request.getUrl()));
             }
+            // Unhandled, a dead renderer here would take the app down with it.
+            @Override public boolean onRenderProcessGone(android.webkit.WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                finish.run();
+                return true;
+            }
             @Override public void onPageFinished(android.webkit.WebView view, String url) {
                 if (finished[0] || !origin.equals(originKey(Uri.parse(url)))) return;
                 String script = "(() => { const key = " + JSONObject.quote(key) + "; "
@@ -794,6 +860,7 @@ public class ServerConfigPlugin extends Plugin {
 
     @PluginMethod
     public void rename(PluginCall call) {
+        if (!fromPicker(call)) return;
         String id = call.getString("id");
         String name = call.getString("name");
         if (id == null || name == null || name.trim().isEmpty()) {
@@ -831,15 +898,43 @@ public class ServerConfigPlugin extends Plugin {
             call.reject("not a color");
             return;
         }
-        getActivity().runOnUiThread(() -> {
-            Window window = getActivity().getWindow();
-            window.setBackgroundDrawable(new ColorDrawable(color));
-            getBridge().getWebView().setBackgroundColor(color);
-            WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, window.getDecorView());
-            bars.setAppearanceLightStatusBars(!dark);
-            bars.setAppearanceLightNavigationBars(!dark);
-        });
+        // Kept for the next launch, which otherwise starts on the system's
+        // light/dark until the page reports a theme pinned the other way. Not
+        // the picker's: its colours are its own, not the instance's.
+        if (bridge.getConfig().getServerUrl() != null)
+            prefs().edit().putBoolean(KEY_THEME_DARK, dark).putInt(KEY_THEME_COLOR, color).apply();
+        getActivity().runOnUiThread(() -> paint(getActivity(), getBridge().getWebView(), dark, color));
         call.resolve();
+    }
+
+    private static final String KEY_THEME_DARK = "themeDark";
+    private static final String KEY_THEME_COLOR = "themeColor";
+
+    /**
+     * At startup: the last theme an instance reported, or the night-mode
+     * resource before any and for the picker.
+     */
+    static void applySavedTheme(Activity activity, android.webkit.WebView webView, boolean instance) {
+        SharedPreferences prefs = prefs(activity);
+        if (instance && prefs.contains(KEY_THEME_COLOR)) {
+            paint(activity, webView, prefs.getBoolean(KEY_THEME_DARK, false), prefs.getInt(KEY_THEME_COLOR, Color.BLACK));
+        } else {
+            // The config's backgroundColor is one fixed shade for both modes.
+            webView.setBackgroundColor(androidx.core.content.ContextCompat.getColor(activity, R.color.hasht_window_background));
+        }
+    }
+
+    private static void paint(Activity activity, android.webkit.WebView webView, boolean dark, int color) {
+        Window window = activity.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(color));
+        webView.setBackgroundColor(color);
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, window.getDecorView());
+        bars.setAppearanceLightStatusBars(!dark);
+        bars.setAppearanceLightNavigationBars(!dark);
+    }
+
+    static boolean savedThemeDark(Context context, boolean fallback) {
+        return prefs(context).getBoolean(KEY_THEME_DARK, fallback);
     }
 
     /**

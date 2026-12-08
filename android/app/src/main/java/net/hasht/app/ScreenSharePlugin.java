@@ -20,6 +20,7 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.WebViewListener;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
@@ -44,10 +45,23 @@ public class ScreenSharePlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger inFlight = new AtomicInteger();
+    // Main thread only.
     @Nullable private ScreenCapture capture;
     @Nullable private WebMessagePortCompat port;
     @Nullable private String session;
-    private boolean starting;
+    /** The start() waiting on consent or the service; finish() cancels it. */
+    @Nullable private PluginCall starting;
+
+    @Override
+    public void load() {
+        bridge.addWebViewListener(new WebViewListener() {
+            /** The old document held the port, so its share has nowhere to go. */
+            @Override
+            public void onPageStarted(WebView webView) {
+                finish();
+            }
+        });
+    }
 
     public static boolean supported() {
         return WebViewFeature.isFeatureSupported(WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL)
@@ -79,34 +93,43 @@ public class ScreenSharePlugin extends Plugin {
             call.reject("Update Android System WebView to share your screen", "UNAVAILABLE");
             return;
         }
-        if (starting || capture != null) {
-            call.reject("Already sharing the screen", "BUSY");
-            return;
-        }
-        starting = true;
-        MediaProjectionManager manager = getContext().getSystemService(MediaProjectionManager.class);
-        startActivityForResult(call, manager.createScreenCaptureIntent(), "consentResult");
+        main.post(() -> {
+            if (starting != null || capture != null) {
+                call.reject("Already sharing the screen", "BUSY");
+                return;
+            }
+            starting = call;
+            MediaProjectionManager manager = getContext().getSystemService(MediaProjectionManager.class);
+            startActivityForResult(call, manager.createScreenCaptureIntent(), "consentResult");
+        });
     }
 
     @ActivityCallback
     private void consentResult(PluginCall call, ActivityResult result) {
-        if (call == null) {
-            starting = false;
+        // Null once cancelled: stop() or a reload while the dialog was up.
+        if (call == null || call != starting) {
+            if (call == null) starting = null;
             return;
         }
         Intent data = result.getData();
         if (result.getResultCode() != Activity.RESULT_OK || data == null) {
-            starting = false;
-            call.reject("Screen sharing was cancelled", "CANCELLED");
+            finish();
             return;
         }
         // Android 14 hands out the projection only once the service holds the
         // mediaProjection type, which it takes asynchronously.
-        OngoingCallService.startScreen(getContext(), () -> begin(call, result.getResultCode(), data));
+        try {
+            OngoingCallService.startScreen(getContext(), () -> begin(call, result.getResultCode(), data));
+        } catch (RuntimeException e) {
+            starting = null;
+            finish();
+            call.reject(e.getMessage(), "START_FAILED", e);
+        }
     }
 
     private void begin(PluginCall call, int resultCode, Intent data) {
-        starting = false;
+        if (call != starting) return;
+        starting = null;
         try {
             MediaProjectionManager manager = getContext().getSystemService(MediaProjectionManager.class);
             MediaProjection projection = manager.getMediaProjection(resultCode, data);
@@ -141,8 +164,10 @@ public class ScreenSharePlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        finish();
-        call.resolve();
+        main.post(() -> {
+            finish();
+            call.resolve();
+        });
     }
 
     /** The WebView is going away, and the share with it. */
@@ -162,6 +187,10 @@ public class ScreenSharePlugin extends Plugin {
     }
 
     private void finish() {
+        if (starting != null) {
+            starting.reject("Screen sharing was cancelled", "CANCELLED");
+            starting = null;
+        }
         if (capture != null) capture.stop();
         capture = null;
         session = null;

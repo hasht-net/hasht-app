@@ -54,9 +54,11 @@ load also returns to the picker. A same-origin HTTP 200 page must mount the
 chat UI before loading is considered complete; external SSO pages are allowed
 to load normally.
 
-On iOS, a left-edge swipe can return to the picker through WebView history.
-Android back first sends an Escape key event to the page. If the page does not
-handle it, back walks WebView history, then backgrounds the app.
+On iOS, a left-edge swipe walks back through the active server's pages. Swiping
+back to the picker leaves the server, and swipes into another server's history
+are blocked. Android back first sends an Escape key event to the page. If the
+page does not handle it, back walks WebView history, then backgrounds the app.
+Every switch recreates the activity, so back history never crosses servers.
 
 Links to other origins open in a Safari sheet or Android Custom Tab by default.
 The frontend can select the system browser through `ServerConfig.setLinkMode()`.
@@ -315,18 +317,26 @@ python3 scripts/generate-icons.py  # requires Pillow
 iOS includes default, dark, and tinted icons. Android includes adaptive,
 monochrome, and legacy icons. Release builds use the committed assets.
 
-Startup uses a dark background (`#151517`). Android 12+ shows the Hasht mark in
-the system splash; older Android and iOS use a plain dark launch screen.
+Startup follows the system's light or dark mode (`#ffffff` or `#131417`, the
+frontend's own background), then the theme the page last reported. Android
+12+ shows the Hasht mark in the system splash; older Android uses a plain
+launch screen. iOS's launch screen uses the `AppBackground` colour asset, which
+has the same two colours, and the webview is non-opaque so no default white
+canvas shows. The page's last `setTheme` is saved and replayed at launch for the
+active server.
 
 ## Checks
 
 ```sh
 npx tsc --noEmit
-node --test scripts/account-session.test.mjs
 npm run build
+node --test scripts/account-session.test.mjs
 scripts/test-webpush-ios.sh
 scripts/test-share-ios.sh
 scripts/test-deeplinks-ios.sh
+scripts/test-signup-prefill-ios.sh
+scripts/test-attachments-ios.sh
+scripts/test-plugin-gate-ios.sh
 (cd android && ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest)
 (cd ios/App && xcodebuild -scheme App -destination 'generic/platform=iOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO build)
@@ -358,9 +368,10 @@ an iOS prerelease test, the optional `ref` input selects source from a branch
 while the version comes from the tag. Source overrides are rejected for stable
 releases and Android builds.
 
-Both platforms run `npm ci`, `npm run build`, and `npx cap sync <platform>`
-before the native build. Generated web assets are gitignored. Release versions
-are passed as build overrides and never written into tracked files.
+Both platforms run `npm ci --ignore-scripts`, `npm run build`, and
+`npx cap sync <platform>` before the native build. CI installs the same way.
+Generated web assets are gitignored. Release versions are passed as build
+overrides and never written into tracked files.
 
 ### Build numbers
 

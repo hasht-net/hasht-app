@@ -1,6 +1,5 @@
 package net.hasht.app;
 
-import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -38,12 +37,13 @@ final class LoadRecovery {
             panel.setPadding(spacing + bars.left, spacing, spacing + bars.right, spacing + bars.bottom);
             return insets;
         });
-        panel.setBackgroundColor(Color.rgb(245, 245, 245));
+        android.content.Context themed = themed(activity);
+        panel.setBackgroundColor(androidx.core.content.ContextCompat.getColor(themed, R.color.hasht_window_background));
         message = new TextView(activity);
-        message.setTextColor(Color.BLACK);
+        message.setTextColor(androidx.core.content.ContextCompat.getColor(themed, R.color.hasht_text));
         panel.addView(message);
         retry = new Button(activity);
-        retry.setText("Retry");
+        retry.setText(R.string.recovery_retry);
         retry.setOnClickListener(v -> {
             String target = url;
             webView.stopLoading();
@@ -52,7 +52,7 @@ final class LoadRecovery {
         });
         panel.addView(retry);
         Button servers = new Button(activity);
-        servers.setText("Back to servers");
+        servers.setText(R.string.recovery_servers);
         servers.setOnClickListener(v -> returnToServers());
         panel.addView(servers);
         android.widget.FrameLayout.LayoutParams layout = new android.widget.FrameLayout.LayoutParams(
@@ -71,13 +71,28 @@ final class LoadRecovery {
         panel.setVisibility(View.GONE);
         handler.postDelayed(() -> {
             if (attempt != generation || !pending) return;
-            message.setText("Connecting to " + android.net.Uri.parse(url).getHost() + "…");
+            message.setText(activity.getString(R.string.recovery_connecting, android.net.Uri.parse(url).getHost()));
             retry.setVisibility(View.GONE);
             panel.setVisibility(View.VISIBLE);
         }, 1500);
         handler.postDelayed(() -> {
-            if (attempt == generation && pending) error(url, "The server took too long to load.");
+            if (attempt == generation && pending) error(url, activity.getString(R.string.recovery_timeout));
         }, 20000);
+    }
+
+    /**
+     * Resources for the page's last reported light or dark, which can be
+     * pinned against the system's; the system's until the page reports one.
+     */
+    private static android.content.Context themed(android.app.Activity activity) {
+        android.content.res.Configuration config = new android.content.res.Configuration(activity.getResources().getConfiguration());
+        boolean systemDark = (config.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        boolean dark = ServerConfigPlugin.savedThemeDark(activity, systemDark);
+        if (dark == systemDark) return activity;
+        config.uiMode = (config.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            | (dark ? android.content.res.Configuration.UI_MODE_NIGHT_YES : android.content.res.Configuration.UI_MODE_NIGHT_NO);
+        return activity.createConfigurationContext(config);
     }
 
     private boolean remote(String target) {
@@ -96,7 +111,7 @@ final class LoadRecovery {
         failed = true;
         ++generation;
         webView.stopLoading();
-        message.setText("Couldn't load " + android.net.Uri.parse(url).getHost() + ".\n" + reason);
+        message.setText(activity.getString(R.string.recovery_failed, android.net.Uri.parse(url).getHost(), reason));
         retry.setVisibility(View.VISIBLE);
         panel.setVisibility(View.VISIBLE);
     }
@@ -127,6 +142,19 @@ final class LoadRecovery {
                     ++generation;
                 } else handler.postDelayed(() -> checkReady(attempt), 250);
             });
+    }
+
+    /** After repeated renderer crashes: offer Retry and the picker instead of loading again. */
+    void crashed(String target) {
+        if (target == null || !remote(target)) return;
+        url = target;
+        pending = false;
+        failed = true;
+        ++generation;
+        message.setText(activity.getString(R.string.recovery_failed, android.net.Uri.parse(url).getHost(),
+            activity.getString(R.string.recovery_crashed)));
+        retry.setVisibility(View.VISIBLE);
+        panel.setVisibility(View.VISIBLE);
     }
 
     boolean handleBack() {

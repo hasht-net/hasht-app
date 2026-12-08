@@ -94,38 +94,60 @@ public class AppShortcutsPlugin extends Plugin {
      * activity up on that origin.
      */
     static void prepareLaunch(Activity activity) {
-        take(activity, activity.getIntent());
+        Shortcut shortcut = take(activity, activity.getIntent());
+        if (shortcut != null) shortcut.apply(activity);
     }
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
         super.handleOnNewIntent(intent);
-        String before = activeId(getContext());
-        if (!take(getContext(), intent)) return;
-        String after = activeId(getContext());
-        if (after == null || !after.equals(before)) {
-            // The bridge is bound to the old origin; rebuild it on the new one.
-            getActivity().runOnUiThread(() -> getActivity().recreate());
+        Shortcut shortcut = take(getContext(), intent);
+        if (shortcut == null) return;
+        if (!shortcut.entry.equals(activeId(getContext()))) {
+            // Nothing switches until the user agrees: the page still running
+            // would otherwise act for the shortcut's entry while the prompt is up.
+            CallGuard.confirmLeave(getActivity(), ServerConfigPlugin.serverName(getContext(), shortcut.entry), () -> {
+                shortcut.apply(getContext());
+                // The bridge is bound to the old origin; rebuild it on the new one.
+                getActivity().recreate();
+            });
         } else {
+            shortcut.apply(getContext());
             // Retained: a page still loading gets it once it listens.
             notifyListeners("shortcutOpened", new JSObject(), true);
         }
     }
 
-    /** Applies the shortcut's server change and stashes its conversation; false if it isn't one. */
-    private static boolean take(Context context, Intent intent) {
-        if (intent == null || !ACTION.equals(intent.getAction())) return false;
+    private static final class Shortcut {
+        final String entry;
+        final String conversation;
+        final boolean snooze;
+
+        Shortcut(String entry, String conversation, boolean snooze) {
+            this.entry = entry;
+            this.conversation = conversation;
+            this.snooze = snooze;
+        }
+
+        /** Makes its entry active and stashes the conversation for take(). */
+        void apply(Context context) {
+            pendingEntry = entry;
+            pendingConversation = conversation;
+            pendingSnooze = snooze;
+            ServerConfigPlugin.activate(context, entry);
+        }
+    }
+
+    /** Consumes a shortcut from the intent; null if it isn't one, or its entry is gone. */
+    private static Shortcut take(Context context, Intent intent) {
+        if (intent == null || !ACTION.equals(intent.getAction())) return null;
         String entry = intent.getStringExtra(EXTRA_ENTRY);
         String conversation = intent.getStringExtra(EXTRA_CONVERSATION);
         // Consumed: a recreate re-reads the intent and must not act again.
         intent.setAction(null);
         boolean snooze = intent.getBooleanExtra(EXTRA_SNOOZE, false);
-        if (entry == null || (conversation == null && !snooze) || !hasServer(context, entry)) return false;
-        pendingEntry = entry;
-        pendingConversation = conversation;
-        pendingSnooze = snooze;
-        ServerConfigPlugin.activate(context, entry);
-        return true;
+        if (entry == null || (conversation == null && !snooze) || !hasServer(context, entry)) return null;
+        return new Shortcut(entry, conversation, snooze);
     }
 
     /** Signed out of or removed: its conversations must not stay on the launcher. */

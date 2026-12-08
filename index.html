@@ -1,10 +1,17 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="loading">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0e0f11" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#e8eaec" media="(prefers-color-scheme: light)" />
     <title>Hasht</title>
+    <!-- First paint, before the stylesheet: bootstrap.css's --bg-rail. -->
+    <style>
+      html { background: #0e0f11; }
+      @media (prefers-color-scheme: light) { html { background: #e8eaec; } }
+    </style>
     <link rel="stylesheet" href="/src/bootstrap.css" />
   </head>
   <body>
@@ -36,7 +43,7 @@
         <h2 id="add-heading">Connect</h2>
 
         <div class="card" id="card-hosted" data-choice="hosted">
-          <button class="card-head" type="button">
+          <button class="card-head" type="button" aria-expanded="false">
             <span class="card-title">Hasht Cloud <span class="badge">Hosted</span></span>
             <span class="card-sub">Sign in at chat.hasht.net. Nothing to run yourself.</span>
           </button>
@@ -46,7 +53,7 @@
         </div>
 
         <div class="card" id="card-selfhosted" data-choice="selfhosted">
-          <button class="card-head" type="button">
+          <button class="card-head" type="button" aria-expanded="false">
             <span class="card-title">Self-hosted</span>
             <span class="card-sub">Connect to an instance you or your team runs.</span>
           </button>
@@ -70,7 +77,8 @@
         </div>
       </section>
 
-      <p id="error" class="error" role="status" aria-live="polite"></p>
+      <p id="error" class="error" role="alert"></p>
+      <button id="retry" class="primary" type="button" hidden>Try again</button>
     </main>
     <script type="module" src="/src/bootstrap.ts"></script>
   </body>

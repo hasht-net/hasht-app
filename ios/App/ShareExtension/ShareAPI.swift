@@ -27,7 +27,8 @@ final class ShareAPI: NSObject, URLSessionTaskDelegate {
     private lazy var session: URLSession = {
         let config = configuration
         config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 300
+        // The idle timeout above catches stalls; this must outlast a 1 GB share on a slow uplink.
+        config.timeoutIntervalForResource = 3600
         return URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }()
 
@@ -58,7 +59,9 @@ final class ShareAPI: NSObject, URLSessionTaskDelegate {
         let json = try? JSONSerialization.jsonObject(with: data)
         guard (200..<300).contains(status) else {
             if status == 401 { throw ShareError.message("Your session expired. Open Hasht and sign in again.") }
-            throw ShareError.message((json as? [String: Any])?["error"] as? String ?? "The instance returned HTTP \(status).")
+            let message = (json as? [String: Any])?["error"] as? String ?? "The instance returned HTTP \(status)."
+            if (400..<500).contains(status), ![408, 409, 425, 429].contains(status) { throw ShareError.rejected(message) }
+            throw ShareError.message(message)
         }
         return json ?? [:]
     }
@@ -111,26 +114,18 @@ final class ShareAPI: NSObject, URLSessionTaskDelegate {
         return result
     }
 
-    func upload(_ file: ShareFile, channel: String, directory: URL) async throws -> String {
+    func upload(_ file: ShareFile, channel: String) async throws -> String {
         let boundary = UUID().uuidString
-        let body = directory.appendingPathComponent("multipart")
-        defer { try? FileManager.default.removeItem(at: body) }
-        FileManager.default.createFile(atPath: body.path, contents: nil)
-        let out = try FileHandle(forWritingTo: body)
-        do {
-            try out.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(file.name)\"\r\nContent-Type: \(file.type)\r\n\r\n".utf8))
-            let input = try FileHandle(forReadingFrom: file.url)
-            defer { try? input.close() }
-            while let chunk = try input.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                try Task.checkCancellation()
-                try out.write(contentsOf: chunk)
-            }
-            try out.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
-            try out.close()
-        } catch { try? out.close(); throw error }
+        let body = MultipartBody(
+            head: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(file.name)\"\r\nContent-Type: \(file.type)\r\n\r\n".utf8),
+            file: file.url,
+            tail: Data("\r\n--\(boundary)--\r\n".utf8))
+        defer { body.close() }
         var req = try request("/channels/\(channel)/attachments", method: "POST")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await session.upload(for: req, fromFile: body)
+        req.setValue(String(try body.length()), forHTTPHeaderField: "Content-Length")
+        req.httpBodyStream = try body.stream()
+        let (data, response) = try await session.data(for: req, delegate: body)
         guard let json = try decode(data, response) as? [String: Any], let id = json["id"] as? String else {
             throw ShareError.message("The instance returned an invalid attachment.")
         }
@@ -143,5 +138,81 @@ final class ShareAPI: NSObject, URLSessionTaskDelegate {
         req.httpBody = try JSONSerialization.data(withJSONObject: ["body": text, "attachment_ids": attachments, "client_id": clientID], options: .sortedKeys)
         let (data, response) = try await session.data(for: req)
         _ = try decode(data, response)
+    }
+}
+
+/// Streams the multipart framing around the file, so a large share isn't on disk twice.
+private final class MultipartBody: NSObject, URLSessionTaskDelegate {
+    private let head: Data
+    private let file: URL
+    private let tail: Data
+    private let lock = NSLock()
+    private var streams: [InputStream] = []
+
+    init(head: Data, file: URL, tail: Data) {
+        self.head = head
+        self.file = file
+        self.tail = tail
+    }
+
+    func length() throws -> UInt64 {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        return try UInt64(head.count) + handle.seekToEnd() + UInt64(tail.count)
+    }
+
+    func stream() throws -> InputStream {
+        let handle = try FileHandle(forReadingFrom: file)
+        var input: InputStream?
+        var output: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 64 * 1024, inputStream: &input, outputStream: &output)
+        guard let input, let output else { throw ShareError.message("Couldn't read the shared file.") }
+        lock.lock()
+        streams.append(input)
+        lock.unlock()
+        // Writes block until URLSession reads, so they need a thread of their own.
+        Thread.detachNewThread { [head, tail] in Self.pump(head, handle, tail, into: output) }
+        return input
+    }
+
+    private static func pump(_ head: Data, _ file: FileHandle, _ tail: Data, into output: OutputStream) {
+        output.open()
+        defer { output.close(); try? file.close() }
+        func write(_ data: Data) -> Bool {
+            data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                var sent = 0
+                while sent < bytes.count {
+                    let count = output.write(bytes.bindMemory(to: UInt8.self).baseAddress! + sent, maxLength: bytes.count - sent)
+                    if count <= 0 { return false }
+                    sent += count
+                }
+                return true
+            }
+        }
+        guard write(head) else { return }
+        var more = true
+        while more {
+            // Drain per chunk: extensions have a small memory limit.
+            more = autoreleasepool {
+                guard let chunk = try? file.read(upToCount: 64 * 1024), !chunk.isEmpty else { return false }
+                return write(chunk)
+            }
+        }
+        _ = write(tail)
+    }
+
+    /// A writer stays blocked if its reader was never opened, as when a connection fails.
+    func close() {
+        lock.lock()
+        defer { lock.unlock() }
+        for stream in streams {
+            stream.open()
+            stream.close()
+        }
+        streams = []
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, needNewBodyStream completionHandler: @escaping (InputStream?) -> Void) {
+        completionHandler(try? stream())
     }
 }

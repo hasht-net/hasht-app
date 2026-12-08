@@ -44,8 +44,12 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Hasht uses the camera so you can turn on video during a call.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Hasht connects to servers you add on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Hasht uses the microphone so you can speak during a call.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Hasht saves photos and videos you choose to your library.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

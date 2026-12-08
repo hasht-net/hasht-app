@@ -4,7 +4,13 @@
   const storageKey = context.getStorageKey();
   const accountID = context.getAccountID();
   // Native tombstones are installed before the remote app can hydrate auth.
-  const removed = JSON.parse(context.getRemovedStorageKeys?.() || '[]');
+  // A bad list must not stop the key remapping below, or this page would read
+  // the shared legacy key, which may be another account's.
+  let removed = [];
+  try {
+    const parsed = JSON.parse(context.getRemovedStorageKeys?.() || '[]');
+    if (Array.isArray(parsed)) removed = parsed;
+  } catch (_) {}
   for (const name of removed) {
     const raw = localStorage.getItem(name);
     localStorage.removeItem(name);

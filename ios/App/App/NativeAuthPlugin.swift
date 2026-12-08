@@ -96,11 +96,16 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
         }
     }
 
-    func forgetAccount(_ id: String) { pendingAuth.removeValue(forKey: id) }
+    // `pendingAuth` is only touched on main; these arrive on the bridge queue.
+    func forgetAccount(_ id: String) {
+        DispatchQueue.main.async { self.pendingAuth.removeValue(forKey: id) }
+    }
 
     @objc func takePendingAuth(_ call: CAPPluginCall) {
-        let auth = serverConfig?.activeServer.flatMap { pendingAuth.removeValue(forKey: $0.id) }
-        call.resolve(["auth": auth ?? NSNull()])
+        DispatchQueue.main.async {
+            let auth = self.serverConfig?.activeServer.flatMap { self.pendingAuth.removeValue(forKey: $0.id) }
+            call.resolve(["auth": auth ?? NSNull()])
+        }
     }
 
     // MARK: - From hasht://signin
@@ -187,7 +192,8 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
                     completion(result)
                 }
             }
-            self.start(base: base) { started in
+            // The session, its alert and `self.session` all belong on main.
+            self.start(base: base) { started in DispatchQueue.main.async {
                 switch started {
                 case .failure(let failure):
                     done(.failure(failure))
@@ -207,7 +213,7 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
                         go ? proceed() : done(.failure(.cancelled))
                     }
                 }
-            }
+            } }
         }
     }
 

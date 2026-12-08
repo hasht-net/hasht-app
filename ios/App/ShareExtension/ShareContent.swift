@@ -126,10 +126,16 @@ struct ShareContent {
         let output = try FileHandle(forWritingTo: target)
         defer { try? output.close() }
         var total: Int64 = 0
-        while let data = try input.read(upToCount: 64 * 1024), !data.isEmpty {
-            total += Int64(data.count)
-            guard total <= limit else { throw ShareError.message("Shared files must total 1 GB or less.") }
-            try output.write(contentsOf: data)
+        var more = true
+        while more {
+            // Drain per chunk: extensions have a small memory limit.
+            more = try autoreleasepool {
+                guard let data = try input.read(upToCount: 64 * 1024), !data.isEmpty else { return false }
+                total += Int64(data.count)
+                guard total <= limit else { throw ShareError.message("Shared files must total 1 GB or less.") }
+                try output.write(contentsOf: data)
+                return true
+            }
         }
         return total
     }
@@ -137,5 +143,11 @@ struct ShareContent {
 
 enum ShareError: LocalizedError {
     case message(String)
-    var errorDescription: String? { if case .message(let message) = self { return message }; return nil }
+    /// The instance refused the request itself; repeating it unchanged won't help.
+    case rejected(String)
+    var errorDescription: String? {
+        switch self {
+        case .message(let message), .rejected(let message): return message
+        }
+    }
 }

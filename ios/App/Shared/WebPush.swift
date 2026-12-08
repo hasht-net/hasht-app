@@ -143,9 +143,10 @@ struct PushMessage {
 
     /// The extension can be skipped or time out. Retry its encrypted payload
     /// when the user opens the alert, without guessing an account from a URL.
-    static func notificationInfo(_ info: [AnyHashable: Any], registrations: [PushRegistration]) -> [AnyHashable: Any] {
+    /// `registrations` is a Keychain read, skipped when there's nothing to open.
+    static func notificationInfo(_ info: [AnyHashable: Any], registrations: @autoclosure () -> [PushRegistration]) -> [AnyHashable: Any] {
         guard let enc = info["enc"] as? String else { return info }
-        return open(enc: enc, registrations: registrations)?.userInfo ?? [:]
+        return open(enc: enc, registrations: registrations())?.userInfo ?? [:]
     }
 }
 

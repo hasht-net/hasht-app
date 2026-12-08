@@ -1,0 +1,41 @@
+name: CI
+
+# The web and Android half of AGENTS.md "Verify"; the Swift tests are in
+# ios-regressions.yaml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  web-android:
+    name: Web and Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Typecheck, test, and build the picker
+        run: |
+          npm ci --ignore-scripts
+          npx tsc --noEmit
+          node --test scripts/account-session.test.mjs
+          npm run build
+          npx cap sync android
+      - name: Compile and unit test Android
+        working-directory: android
+        run: ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest

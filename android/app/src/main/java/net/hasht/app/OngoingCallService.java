@@ -36,22 +36,34 @@ public class OngoingCallService extends Service {
     private static final String CHANNEL_ID = "ongoing_call";
     private static final int NOTIFICATION_ID = 1;
 
-    // Main thread only. Starts always come from a visible activity, which is
-    // the only time Android allows them; stops can come from the background,
-    // so they adjust the running service directly instead of starting it again.
-    private static boolean call;
+    // Main thread only, so plugins post here; `call` is also read elsewhere.
+    // Starts always come from a visible activity, which is the only time
+    // Android allows them; stops can come from the background, so they adjust
+    // the running service directly instead of starting it again.
+    private static volatile boolean call;
     private static boolean screen;
     private static String title;
     @Nullable private static OngoingCallService running;
     @Nullable private static Runnable onScreenForeground;
 
-    static void startCall(Context context, @Nullable String callTitle) {
-        call = true;
-        title = callTitle;
-        ContextCompat.startForegroundService(context, new Intent(context, OngoingCallService.class));
+    /** Whether a call session is up. Readable from any thread. */
+    public static boolean isCallActive() {
+        return call;
     }
 
-    /** `ready` runs once the service holds the mediaProjection type. */
+    static void startCall(Context context, @Nullable String callTitle) {
+        boolean was = call;
+        call = true;
+        title = callTitle;
+        try {
+            ContextCompat.startForegroundService(context, new Intent(context, OngoingCallService.class));
+        } catch (RuntimeException e) {
+            call = was; // A refused start must not read as a live call.
+            throw e;
+        }
+    }
+
+    /** `ready` runs once the service holds the mediaProjection type, unless stopScreen cancels it first. */
     static void startScreen(Context context, Runnable ready) {
         screen = true;
         onScreenForeground = ready;

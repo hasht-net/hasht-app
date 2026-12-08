@@ -8,19 +8,40 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private LoadRecovery loadRecovery;
+    private final android.os.Handler backHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     @Override
     protected void load() {
         android.webkit.WebView webView = findViewById(com.getcapacitor.android.R.id.webview);
         org.json.JSONObject entry = ServerConfigPlugin.activeServer(this);
-        if (entry != null) webView.addJavascriptInterface(new AccountContext(this, entry), "HashtAccount");
+        if (entry != null) exposeAccount(webView, new AccountContext(this, entry));
         super.load();
     }
 
-    public static final class AccountContext {
-        private final String origin;
-        private final String id;
-        private final String storageKey;
-        private final String removedKeys;
+    /**
+     * For native/account-session.js, and only on the instance's origin: a
+     * JavaScript interface would hand every frame and every page the webview
+     * reaches this account's id and storage keys. Added before super.load(),
+     * so it runs ahead of Capacitor's document-start script that carries
+     * account-session.js (scripts run in the order they were added).
+     */
+    private void exposeAccount(android.webkit.WebView webView, AccountContext account) {
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(webView, account.script(),
+                    java.util.Collections.singleton(account.origin));
+                return;
+            } catch (IllegalArgumentException invalidOrigin) {
+                // Falls back to the interface, which checks the page's origin itself.
+            }
+        }
+        webView.addJavascriptInterface(new GuardedAccount(webView, account), "HashtAccount");
+    }
+
+    static final class AccountContext {
+        final String origin;
+        final String id;
+        final String storageKey;
+        final String removedKeys;
 
         AccountContext(android.content.Context context, org.json.JSONObject entry) {
             origin = ServerConfigPlugin.originKey(android.net.Uri.parse(entry.optString("url")));
@@ -29,10 +50,57 @@ public class MainActivity extends BridgeActivity {
             storageKey = entry.optBoolean("legacySession") ? "chat_auth" : "hasht.account." + id + ".auth";
         }
 
-        @android.webkit.JavascriptInterface public String getRemovedStorageKeys() { return removedKeys; }
-        @android.webkit.JavascriptInterface public String getOrigin() { return origin; }
-        @android.webkit.JavascriptInterface public String getAccountID() { return id; }
-        @android.webkit.JavascriptInterface public String getStorageKey() { return storageKey; }
+        /** The same getters the JavaScript interface had, so account-session.js reads either. */
+        String script() {
+            String q = org.json.JSONObject.quote(origin);
+            return "(function () {"
+                + "var v = {origin: " + q + ", id: " + org.json.JSONObject.quote(id)
+                + ", key: " + org.json.JSONObject.quote(storageKey)
+                + ", removed: " + org.json.JSONObject.quote(removedKeys) + "};"
+                + "if (location.origin !== v.origin) return;"
+                + "Object.defineProperty(window, 'HashtAccount', {value: Object.freeze({"
+                + "getOrigin: function () { return v.origin; },"
+                + "getAccountID: function () { return v.id; },"
+                + "getStorageKey: function () { return v.key; },"
+                + "getRemovedStorageKeys: function () { return v.removed; }"
+                + "})});"
+                + "})();";
+        }
+    }
+
+    /**
+     * WebViews without document-start scripts. An interface can't tell which
+     * frame calls it, so this withholds the account only while the main frame
+     * is known to be elsewhere. When that can't be told it answers anyway:
+     * account-session.js checks its own frame's origin, and an empty answer
+     * would leave the instance reading the shared legacy key.
+     */
+    public static final class GuardedAccount {
+        private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        private final android.webkit.WebView webView;
+        private final AccountContext account;
+
+        GuardedAccount(android.webkit.WebView webView, AccountContext account) {
+            this.webView = webView;
+            this.account = account;
+        }
+
+        /** Called on WebView's JavaBridge thread, so the main thread is free to answer. */
+        private boolean elsewhere() {
+            java.util.concurrent.FutureTask<String> url = new java.util.concurrent.FutureTask<>(webView::getUrl);
+            main.post(url);
+            try {
+                String current = url.get(1, java.util.concurrent.TimeUnit.SECONDS);
+                return current != null && !account.origin.equals(ServerConfigPlugin.originKey(android.net.Uri.parse(current)));
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @android.webkit.JavascriptInterface public String getRemovedStorageKeys() { return elsewhere() ? "[]" : account.removedKeys; }
+        @android.webkit.JavascriptInterface public String getOrigin() { return elsewhere() ? "" : account.origin; }
+        @android.webkit.JavascriptInterface public String getAccountID() { return elsewhere() ? "" : account.id; }
+        @android.webkit.JavascriptInterface public String getStorageKey() { return elsewhere() ? "" : account.storageKey; }
     }
 
     @Override
@@ -58,11 +126,19 @@ public class MainActivity extends BridgeActivity {
             androidx.core.splashscreen.SplashScreen.installSplashScreen(this);
         }
         super.onCreate(savedInstanceState);
+        ServerConfigPlugin.applySavedTheme(this, getBridge().getWebView(), getBridge().getConfig().getServerUrl() != null);
         KeyboardDismissAnimation.install(getWindow().getDecorView(), getBridge().getWebView());
         loadRecovery = new LoadRecovery(this, getBridge().getWebView());
         getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery));
-        loadRecovery.started(getBridge().getAppUrl());
-        loadRecovery.finished(getBridge().getAppUrl());
+        if (HashtWebViewClient.holdAfterCrash) {
+            HashtWebViewClient.holdAfterCrash = false;
+            // Still in this task, before the bridge's first load can commit.
+            getBridge().getWebView().stopLoading();
+            loadRecovery.crashed(getBridge().getAppUrl());
+        } else {
+            loadRecovery.started(getBridge().getAppUrl());
+            loadRecovery.finished(getBridge().getAppUrl());
+        }
 
         // The App plugin's own back handler is off (capacitor.config.ts); it
         // swallowed back with no history, which left users stuck on the picker.
@@ -71,8 +147,10 @@ public class MainActivity extends BridgeActivity {
             public void handleOnBackPressed() {
                 if (loadRecovery.handleBack()) return;
                 WebView webView = getBridge().getWebView();
-                webView.evaluateJavascript(DISMISS_TOP_LAYER, handled -> {
-                    if ("true".equals(handled)) return;
+                final boolean[] settled = { false };
+                Runnable fallThrough = () -> {
+                    if (settled[0]) return;
+                    settled[0] = true;
                     if (webView.canGoBack()) {
                         webView.goBack();
                     } else {
@@ -80,6 +158,16 @@ public class MainActivity extends BridgeActivity {
                         // would drop a live call's webview.
                         moveTaskToBack(true);
                     }
+                };
+                // A hung renderer never answers, and back must still work.
+                // Long enough that a merely busy page still answers first; a
+                // late answer after this is ignored, but its Escape still lands.
+                backHandler.postDelayed(fallThrough, 1500);
+                webView.evaluateJavascript(DISMISS_TOP_LAYER, handled -> {
+                    if (settled[0]) return;
+                    backHandler.removeCallbacks(fallThrough);
+                    if ("true".equals(handled)) settled[0] = true;
+                    else fallThrough.run();
                 });
             }
         });
@@ -102,6 +190,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (loadRecovery != null) loadRecovery.destroy();
+        backHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 

@@ -17,7 +17,11 @@ user-configured instance.
   the API it depends on version together.
 - `capacitor.config.ts` — no static `server.url`; the instance is runtime-chosen.
 - `ios/App/App/ServerConfigPlugin.swift`, `android/.../ServerConfigPlugin.java`
-  — the native halves of `ServerConfig`.
+  — the native halves of `ServerConfig`. `list`, `add`, `remove`, `rename`,
+  `setDefault`, `connect` and `probe` are picker-only on both platforms; other
+  pages get `FORBIDDEN`.
+- `ios/App/*/PrivacyInfo.xcprivacy` — one manifest each for the App,
+  NotificationService and ShareExtension targets.
 - `ios/App/App/DeepLinks.swift`, `android/.../DeepLinks.java` — which saved
   server a link opens in (pure, tested). Keep the twins in step. See README,
   "Links into the app".
@@ -33,6 +37,9 @@ user-configured instance.
   `CallAudioRoute.java` — Android-only; keeps the mic alive during a
   backgrounded call and moves call audio to headsets that connect mid-call. See
   README, "Calls in the background".
+- `android/.../CallGuard.java` — asks before a notification, shortcut, link or
+  sign-in switches server during a call. Its callers are the server, push,
+  shortcut and native-auth plugins.
 - `android/.../ScreenSharePlugin.java`, `ScreenCapture.java`
   (`src/plugins/screenShare.ts`) — Android-only screen sharing, since the
   WebView has no `getDisplayMedia`; the page side is `captureNativeScreen` in
@@ -71,8 +78,8 @@ user-configured instance.
 - Native platform folders (`ios/`, `android/`) are committed, so hand-edits to
   `Info.plist` / `AndroidManifest.xml` survive. `npx cap sync` does not clobber
   them, but re-running `cap add` would.
-- Both release jobs start with the same `npm ci && npm run build && npx cap
-  sync <platform>`. Anything that has to happen before a native build belongs in
+- Both release jobs start with the same `npm ci --ignore-scripts && npm run build
+  && npx cap sync <platform>`. Anything that has to happen before a native build belongs in
   that step on *both* platforms, or the two binaries stop matching.
 - Release versions are never written into tracked files: iOS gets `xcargs`
   overrides, Android gets `-PhashtVersion*`. A workflow that starts committing
@@ -91,10 +98,13 @@ user-configured instance.
 ```sh
 npx tsc --noEmit
 npm run build
+node --test scripts/account-session.test.mjs
 scripts/test-webpush-ios.sh
 scripts/test-share-ios.sh
 scripts/test-deeplinks-ios.sh
 scripts/test-signup-prefill-ios.sh
+scripts/test-attachments-ios.sh
+scripts/test-plugin-gate-ios.sh
 cd android && ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest
 cd ios/App && xcodebuild -scheme App -destination 'generic/platform=iOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO build

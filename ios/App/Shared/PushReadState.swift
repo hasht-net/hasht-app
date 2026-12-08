@@ -38,11 +38,15 @@ final class PushReadState {
         defer { flock(lock, LOCK_UN) }
         let file = directory.appendingPathComponent("state.json")
         var state: [String: Account] = [:]
+        var corrupt = false
         if FileManager.default.fileExists(atPath: file.path) {
-            state = try JSONDecoder().decode([String: Account].self, from: Data(contentsOf: file))
+            // An unreadable file still throws; one that can't be decoded never will be.
+            let data = try Data(contentsOf: file)
+            do { state = try JSONDecoder().decode([String: Account].self, from: data) }
+            catch { corrupt = true }
         }
         let result = try body(&state)
-        if write { try JSONEncoder().encode(state).write(to: file, options: .atomic) }
+        if write || corrupt { try JSONEncoder().encode(state).write(to: file, options: .atomic) }
         return result
     }
     func record(account: String, reads: [String: Double] = [:], removed: [String] = [], now: Double = Date().timeIntervalSince1970) throws {

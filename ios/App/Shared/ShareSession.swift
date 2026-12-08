@@ -23,6 +23,7 @@ struct ShareSession: Codable, Equatable {
         return value
     }
 
+    /// Nil only while the Keychain can't be read (before first unlock).
     static func removedAccounts() -> [[String: String]]? {
         var query = removedQuery
         query[kSecReturnData as String] = true
@@ -30,7 +31,10 @@ struct ShareSession: Codable, Equatable {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode([[String: String]].self, from: data)
+        // Unreadable markers can't hide anything anyway; reporting them as a
+        // locked Keychain would hide every server for good. The next removal
+        // overwrites them.
+        return (try? JSONDecoder().decode([[String: String]].self, from: data)) ?? []
     }
 
     static func rememberRemovedAccount(_ entry: [String: String]) -> Bool {

@@ -32,12 +32,14 @@ jobs:
     steps:
       - name: "Draft Release Action"
         id: draft
-        uses: cssnr/draft-release-action@v0
+        uses: cssnr/draft-release-action@9751da3e14f4e2c55d2ee3d6f00413b625772a45 # v0.1.2
         with:
           semver: prerelease
           identifier: beta
           prefix: v
 
       - name: "Echo Draft URL"
+        env:
+          URL: ${{ steps.draft.outputs.url }}
         run: |
-          echo "url: ${{ steps.draft.outputs.url }}"
+          echo "url: $URL"
