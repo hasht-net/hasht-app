@@ -144,6 +144,19 @@ final class LoadRecovery {
             });
     }
 
+    /** After repeated renderer crashes: offer Retry and the picker instead of loading again. */
+    void crashed(String target) {
+        if (target == null || !remote(target)) return;
+        url = target;
+        pending = false;
+        failed = true;
+        ++generation;
+        message.setText(activity.getString(R.string.recovery_failed, android.net.Uri.parse(url).getHost(),
+            activity.getString(R.string.recovery_crashed)));
+        retry.setVisibility(View.VISIBLE);
+        panel.setVisibility(View.VISIBLE);
+    }
+
     boolean handleBack() {
         if (!pending && !failed) return false;
         returnToServers();

@@ -42,10 +42,12 @@ class HashtWebViewClient extends BridgeWebViewClient {
     @Override
     public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
         super.onReceivedError(view, request, error);
-        // No code to filter for aborted loads (stopLoading, a navigation this
-        // client took over, a 204): WebView drops net::ERR_ABORTED before this
-        // callback, and has no WebViewClient constant for it.
-        if (request.isForMainFrame())
+        // Aborted loads (stopLoading, a navigation this client took over, a
+        // 204) aren't failures. Current WebView drops net::ERR_ABORTED before
+        // this callback; it has no constant of its own, so this is belt and braces.
+        boolean aborted = error.getErrorCode() == ERROR_UNKNOWN
+            && error.getDescription() != null && error.getDescription().toString().contains("ERR_ABORTED");
+        if (request.isForMainFrame() && !aborted)
             recovery.error(request.getUrl().toString(), view.getContext().getString(R.string.recovery_unreachable));
     }
 
@@ -55,14 +57,19 @@ class HashtWebViewClient extends BridgeWebViewClient {
         recovery.error(error.getUrl(), view.getContext().getString(R.string.recovery_insecure));
     }
 
-    /** When the last crash recreated the activity; a second one soon after is a loop. */
-    private static long lastCrashRecovery;
+    /** When the renderer last crashed; a second crash soon after is a loop. */
+    private static long lastCrash;
+    /**
+     * Read once by the next MainActivity: it keeps the instance but waits on
+     * the recovery panel instead of loading a page that keeps crashing.
+     */
+    static boolean holdAfterCrash;
 
     /**
      * Unhandled, a dead renderer kills the whole app. The WebView can't be
-     * reused, so the activity is rebuilt around a new one (BridgeActivity
-     * destroys the old one on detach). Any call died with the page, so its
-     * foreground service goes now rather than whenever the plugins notice.
+     * reused, so it's taken out and destroyed and the activity is rebuilt
+     * around a new one. Any call died with the page, so its foreground
+     * service goes now rather than whenever the plugins notice.
      */
     @Override
     public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
@@ -71,13 +78,28 @@ class HashtWebViewClient extends BridgeWebViewClient {
         OngoingCallService.stopScreen(activity);
         OngoingCallService.stopCall(activity);
         recovery.destroy();
-        long now = android.os.SystemClock.elapsedRealtime();
-        boolean looping = lastCrashRecovery != 0 && now - lastCrashRecovery < 15000;
-        lastCrashRecovery = now;
-        // An instance page that crashes the renderer as soon as it loads would
-        // otherwise recreate forever; the picker is local and gets the user out.
-        if (looping) ServerConfigPlugin.returnToWizard(activity);
-        else activity.recreate();
+        if (view.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) view.getParent()).removeView(view);
+        view.destroy();
+        // Only real crashes: the system also reclaims a background renderer
+        // for memory, and that says nothing about the page.
+        if (detail.didCrash()) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            holdAfterCrash = lastCrash != 0 && now - lastCrash < 15000;
+            lastCrash = now;
+        }
+        androidx.lifecycle.Lifecycle lifecycle = ((androidx.lifecycle.LifecycleOwner) activity).getLifecycle();
+        if (lifecycle.getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            activity.recreate();
+        } else {
+            // In the background nobody is looking; rebuild when the user comes back.
+            lifecycle.addObserver(new androidx.lifecycle.DefaultLifecycleObserver() {
+                @Override
+                public void onStart(androidx.lifecycle.LifecycleOwner owner) {
+                    owner.getLifecycle().removeObserver(this);
+                    activity.recreate();
+                }
+            });
+        }
         return true;
     }
 

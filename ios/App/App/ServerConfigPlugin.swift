@@ -124,7 +124,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         return saved
     }
 
-    /// Set once `load()` has put `PickerCallGate` in front of the bridge.
+    /// Set once `load()` has put `PluginCallGate` in front of the bridge.
     private var pickerGated = false
 
     /// Fails closed if the gate could not be installed.
@@ -157,9 +157,15 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     override public func load() {
+        // Only the instance MainViewController registers. Capacitor loads a
+        // plugin by class name before registering it, so another instance
+        // finds this one in place and must not install observers or navigate.
+        if let registered = bridge?.plugin(withName: jsName), registered !== self { return }
         // Before anything can load a server page.
         if let capacitor = bridge as? CapacitorBridge {
-            PickerCallGate.install(in: capacitor.webViewDelegationHandler, pickerOrigins: pickerOrigins)
+            PluginCallGate.install(in: capacitor, pickerOrigins: pickerOrigins) { [weak self] in
+                self?.activeServer.flatMap { URL(string: $0.url) }.map(Self.originKey)
+            }
             pickerGated = true
         }
         // The shared Keychain can survive uninstall; never expose an old share session.
@@ -845,58 +851,108 @@ extension UIColor {
     }
 }
 
-/// Picker-only `ServerConfig` methods answer only the bundled picker's own
-/// document. `allowNavigation` is `*`, so without this a server, or any page
-/// it redirects through, could read, add or switch the user's servers.
+/// Every message to Capacitor's bridge passes through here first.
 ///
-/// Checked against the frame that sent the call, which a page can't forge,
-/// rather than `webView.url`, which already names the next page while the
-/// last one's calls are still queued.
-final class PickerCallGate: NSObject, WKScriptMessageHandler {
-    static let pickerOnly: Set<String> = ["list", "add", "remove", "rename", "setDefault", "connect", "probe"]
+/// `allowNavigation` is `*` and Capacitor injects its bridge into whatever
+/// page is on top, so without this any SSO hop, or a third-party iframe
+/// posting to `webkit.messageHandlers.bridge` directly, could drive native
+/// code. A message is let through only when:
+/// - it comes from the main frame of the bundled picker or the active
+///   server (Capacitor's own JS is main-frame-only, so nothing legitimate
+///   is lost);
+/// - it names a plugin already registered. Capacitor otherwise instantiates
+///   any `@objc` class named by `pluginId` and lets it replace the registered
+///   instance, e.g. a fresh, unguarded `ServerConfigPlugin`;
+/// - for the picker-only `ServerConfig` methods, it comes from the picker.
+///
+/// Checked against the sending frame, which a page can't forge, rather than
+/// `webView.url`, which already names the next page while the last one's
+/// calls are still queued.
+final class PluginCallGate: NSObject, WKScriptMessageHandler {
     private static let name = "bridge"
 
     private let capacitor: WebViewDelegationHandler
+    // The bridge owns the content controller that retains this gate.
+    private weak var bridge: CapacitorBridge?
     private let pickerOrigins: Set<String>
+    private let activeOrigin: () -> String?
 
-    private init(capacitor: WebViewDelegationHandler, pickerOrigins: Set<String>) {
-        self.capacitor = capacitor
+    private init(bridge: CapacitorBridge, pickerOrigins: Set<String>, activeOrigin: @escaping () -> String?) {
+        self.capacitor = bridge.webViewDelegationHandler
+        self.bridge = bridge
         self.pickerOrigins = pickerOrigins
+        self.activeOrigin = activeOrigin
     }
 
     /// Replaces Capacitor's message handler with this one in front of it.
-    static func install(in capacitor: WebViewDelegationHandler, pickerOrigins: Set<String>) {
-        let controller = capacitor.contentController
+    static func install(in bridge: CapacitorBridge, pickerOrigins: Set<String>, activeOrigin: @escaping () -> String?) {
+        let controller = bridge.webViewDelegationHandler.contentController
         controller.removeScriptMessageHandler(forName: name)
-        controller.add(PickerCallGate(capacitor: capacitor, pickerOrigins: pickerOrigins), name: name)
+        controller.add(PluginCallGate(bridge: bridge, pickerOrigins: pickerOrigins, activeOrigin: activeOrigin), name: name)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        if let body = message.body as? [String: Any], body["type"] as? String == "message",
-           body["pluginId"] as? String == "ServerConfig",
-           let method = body["methodName"] as? String, Self.pickerOnly.contains(method),
-           !fromPicker(message.frameInfo) {
-            reject(message, method: method, callbackId: body["callbackId"] as? String ?? "")
+        // Capacitor ignores anything else.
+        guard let body = message.body as? [String: Any] else { return }
+        let type = body["type"] as? String
+        let pluginId = body["pluginId"] as? String
+        let method = body["methodName"] as? String
+        let frame = message.frameInfo
+        let verdict = PluginCallPolicy.verdict(
+            type: type, pluginId: pluginId, method: method,
+            isRegistered: { [bridge] in bridge?.plugin(withName: $0) != nil },
+            mainFrame: frame.isMainFrame, origin: Self.originKey(frame.securityOrigin),
+            pickerOrigins: pickerOrigins, activeOrigin: activeOrigin())
+        guard verdict == .allow else {
+            if type == "message", let pluginId, let method, let callbackId = body["callbackId"] as? String {
+                let (reason, code) = switch verdict {
+                case .unknownPlugin: ("\(pluginId) is not available.", "UNIMPLEMENTED")
+                case .pickerOnly: ("Only the server picker can do that.", "FORBIDDEN")
+                default: ("Only the active server's page can use the app.", "FORBIDDEN")
+                }
+                reject(message, pluginId: pluginId, method: method, callbackId: callbackId, reason: reason, code: code)
+            }
             return
         }
         capacitor.userContentController(controller, didReceive: message)
     }
 
-    private func fromPicker(_ frame: WKFrameInfo) -> Bool {
-        let origin = frame.securityOrigin
+    static func originKey(_ origin: WKSecurityOrigin) -> String {
         let port = origin.port == 0 ? "" : ":\(origin.port)"
-        return frame.isMainFrame && pickerOrigins.contains("\(origin.protocol)://\(origin.host)\(port)".lowercased())
+        return "\(origin.protocol)://\(origin.host)\(port)".lowercased()
     }
 
     /// Settles the caller's promise the way the bridge would, in its own frame.
-    private func reject(_ message: WKScriptMessage, method: String, callbackId: String) {
+    private func reject(_ message: WKScriptMessage, pluginId: String, method: String, callbackId: String,
+                        reason: String, code: String) {
         let result: [String: Any] = [
-            "callbackId": callbackId, "pluginId": "ServerConfig", "methodName": method, "success": false,
-            "error": ["message": "Only the server picker can do that.", "code": "FORBIDDEN"]
+            "callbackId": callbackId, "pluginId": pluginId, "methodName": method, "success": false,
+            "error": ["message": reason, "code": code]
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: result),
               let json = String(data: data, encoding: .utf8) else { return }
         message.webView?.evaluateJavaScript("window.Capacitor?.fromNative?.(\(json))", in: message.frameInfo, in: .page)
+    }
+}
+
+/// The gate's decision, kept free of WebKit for a host-side test.
+enum PluginCallPolicy {
+    static let pickerOnly: Set<String> = ["list", "add", "remove", "rename", "setDefault", "connect", "probe"]
+
+    enum Verdict: Equatable { case allow, unknownPlugin, wrongFrame, pickerOnly }
+
+    static func verdict(type: String?, pluginId: String?, method: String?, isRegistered: (String) -> Bool,
+                        mainFrame: Bool, origin: String, pickerOrigins: Set<String>, activeOrigin: String?) -> Verdict {
+        let fromPicker = mainFrame && pickerOrigins.contains(origin)
+        // Every frame: an unregistered name would be instantiated by class name.
+        if type == "message" {
+            guard let pluginId, isRegistered(pluginId) else { return .unknownPlugin }
+        }
+        guard fromPicker || (mainFrame && activeOrigin != nil && origin == activeOrigin) else { return .wrongFrame }
+        if type == "message", pluginId == "ServerConfig", let method, pickerOnly.contains(method), !fromPicker {
+            return .pickerOnly
+        }
+        return .allow
     }
 }
 

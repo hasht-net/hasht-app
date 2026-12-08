@@ -354,15 +354,15 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     @MainActor
     private func pageOrigin() -> String? { pageAccount()?.key }
 
+    @MainActor
     private func apnsToken() async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.main.async {
-                let key = UUID()
-                self.tokenWaiters[key] = { continuation.resume(with: $0) }
-                UIApplication.shared.registerForRemoteNotifications()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
-                    self.tokenWaiters.removeValue(forKey: key)?(.failure(URLError(.timedOut)))
-                }
+            let key = UUID()
+            tokenWaiters[key] = { continuation.resume(with: $0) }
+            UIApplication.shared.registerForRemoteNotifications()
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                self.tokenWaiters.removeValue(forKey: key)?(.failure(URLError(.timedOut)))
             }
         }
     }

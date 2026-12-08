@@ -228,7 +228,8 @@ public class ServerConfigPlugin extends Plugin {
 
     private void open(DeepLinks.Target target, String id) {
         if (id.equals(activeId())) {
-            bridge.getWebView().loadUrl(target.url);
+            // Same entry, but loading the link still replaces the page holding a call.
+            CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> bridge.getWebView().loadUrl(target.url));
             return;
         }
         CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> {
@@ -898,8 +899,10 @@ public class ServerConfigPlugin extends Plugin {
             return;
         }
         // Kept for the next launch, which otherwise starts on the system's
-        // light/dark until the page reports a theme pinned the other way.
-        prefs().edit().putBoolean(KEY_THEME_DARK, dark).putInt(KEY_THEME_COLOR, color).apply();
+        // light/dark until the page reports a theme pinned the other way. Not
+        // the picker's: its colours are its own, not the instance's.
+        if (bridge.getConfig().getServerUrl() != null)
+            prefs().edit().putBoolean(KEY_THEME_DARK, dark).putInt(KEY_THEME_COLOR, color).apply();
         getActivity().runOnUiThread(() -> paint(getActivity(), getBridge().getWebView(), dark, color));
         call.resolve();
     }
@@ -907,10 +910,13 @@ public class ServerConfigPlugin extends Plugin {
     private static final String KEY_THEME_DARK = "themeDark";
     private static final String KEY_THEME_COLOR = "themeColor";
 
-    /** At startup: the last theme the page reported, or the night-mode resource before any. */
-    static void applySavedTheme(Activity activity, android.webkit.WebView webView) {
+    /**
+     * At startup: the last theme an instance reported, or the night-mode
+     * resource before any and for the picker.
+     */
+    static void applySavedTheme(Activity activity, android.webkit.WebView webView, boolean instance) {
         SharedPreferences prefs = prefs(activity);
-        if (prefs.contains(KEY_THEME_COLOR)) {
+        if (instance && prefs.contains(KEY_THEME_COLOR)) {
             paint(activity, webView, prefs.getBoolean(KEY_THEME_DARK, false), prefs.getInt(KEY_THEME_COLOR, Color.BLACK));
         } else {
             // The config's backgroundColor is one fixed shade for both modes.
@@ -925,12 +931,6 @@ public class ServerConfigPlugin extends Plugin {
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, window.getDecorView());
         bars.setAppearanceLightStatusBars(!dark);
         bars.setAppearanceLightNavigationBars(!dark);
-    }
-
-    /** For native chrome drawn over the page, e.g. LoadRecovery: the last reported theme, if any. */
-    static Integer savedThemeColor(Context context) {
-        SharedPreferences prefs = prefs(context);
-        return prefs.contains(KEY_THEME_COLOR) ? prefs.getInt(KEY_THEME_COLOR, 0) : null;
     }
 
     static boolean savedThemeDark(Context context, boolean fallback) {

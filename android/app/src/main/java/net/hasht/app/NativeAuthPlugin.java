@@ -96,6 +96,8 @@ public class NativeAuthPlugin extends Plugin {
         String continuation;
         /** From a previous process: nothing on screen is waiting for it. */
         boolean restored;
+        /** When the browser first opened; restoring keeps it, so the TTL can't renew itself. */
+        long savedAt;
 
         Handoff(String base, Outcome outcome, boolean confirmHost) {
             this.base = base;
@@ -144,7 +146,7 @@ public class NativeAuthPlugin extends Plugin {
                 .put("viaAuthTab", handoff.viaAuthTab)
                 .put("serverId", handoff.serverId == null ? JSONObject.NULL : handoff.serverId)
                 .put("continuation", handoff.continuation == null ? JSONObject.NULL : handoff.continuation)
-                .put("savedAt", System.currentTimeMillis());
+                .put("savedAt", handoff.savedAt);
             state().edit().putString(KEY_HANDOFF, saved.toString()).commit();
         } catch (org.json.JSONException ignored) {
             // Only lost if the process dies too, and then it reports as interrupted.
@@ -161,7 +163,8 @@ public class NativeAuthPlugin extends Plugin {
         forgetPersisted();
         try {
             JSONObject saved = new JSONObject(raw);
-            long age = System.currentTimeMillis() - saved.getLong("savedAt");
+            long savedAt = saved.getLong("savedAt");
+            long age = System.currentTimeMillis() - savedAt;
             if (age < 0 || age > HANDOFF_TTL_MS) return;
             String kind = saved.getString("kind");
             String base = saved.getString("base");
@@ -184,6 +187,7 @@ public class NativeAuthPlugin extends Plugin {
             handoff.viaAuthTab = saved.optBoolean("viaAuthTab");
             handoff.inBrowser = true;
             handoff.restored = true;
+            handoff.savedAt = savedAt;
             current = handoff;
             // Still in flight: kept until it ends, in case the process goes again.
             persist(handoff);
@@ -455,6 +459,7 @@ public class NativeAuthPlugin extends Plugin {
         String provider = CustomTabsClient.getPackageName(getContext(), null);
         handoff.inBrowser = true;
         handoff.viaAuthTab = provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider);
+        handoff.savedAt = System.currentTimeMillis();
         persist(handoff);
         try {
             if (handoff.viaAuthTab) {

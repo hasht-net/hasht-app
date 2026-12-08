@@ -26,3 +26,5 @@ jobs:
         run: scripts/test-signup-prefill-ios.sh
       - name: Attachment actions
         run: scripts/test-attachments-ios.sh
+      - name: Plugin call gate
+        run: scripts/test-plugin-gate-ios.sh
