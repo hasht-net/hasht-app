@@ -8,3 +8,5 @@ swiftc -o "$out/webpush-test" ios/App/Shared/WebPush.swift scripts/webpush-test/
 "$out/webpush-test"
 swiftc -o "$out/push-read-test" ios/App/Shared/PushReadState.swift scripts/push-read-test/main.swift
 "$out/push-read-test"
+swiftc -o "$out/notification-delivery-test" ios/App/Shared/NotificationDelivery.swift scripts/notification-delivery-test/main.swift
+"$out/notification-delivery-test"

@@ -274,7 +274,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         if UIApplication.shared.applicationState == .active, origin != nil, origin == activeOrigin() {
             return []
         }
-        if info["kind"] as? String == "catch_up" { return [.list] }
+        if ["catch_up", "update"].contains(info["kind"] as? String ?? "") { return [.list] }
         return [.banner, .list, .sound]
     }
 
