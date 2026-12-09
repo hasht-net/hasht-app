@@ -28,6 +28,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
 
     private static let tokenKey = "net.hasht.app.push.apnsToken"
     private static let installedKey = "net.hasht.app.push.installed"
+    private static let pendingDeletesKey = "net.hasht.app.push.pendingDeletes"
 
     /// Debug builds are signed with the development `aps-environment` and get
     /// sandbox tokens, which the production gateway rejects.
@@ -50,6 +51,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
 
     override public func load() {
         purgeStaleRegistrations()
+        Task { await flushRelayDeletes() }
         bridge?.notificationRouter.pushNotificationHandler = self
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(didRegister(_:)),
@@ -192,9 +194,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         regs.removeAll { $0.key == origin }
         guard PushKeychain.save(regs) else { return }
         try? PushReadState.required().forget(account: origin)
-        for reg in gone {
-            _ = try? await relayRequest("DELETE", "\(reg.relayUrl)/v1/register/\(reg.id)", body: nil)
-        }
+        await deleteFromRelay(gone)
         Self.removeDelivered(origin: origin, tag: nil, ids: []) {}
     }
 
@@ -330,14 +330,31 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
             guard let stale = try? PushKeychain.loadAvailable() else { return }
             if !stale.isEmpty {
                 guard PushKeychain.save([]) else { return }
-                Task {
-                    for reg in stale {
-                        _ = try? await relayRequest("DELETE", "\(reg.relayUrl)/v1/register/\(reg.id)", body: nil)
-                    }
-                }
+                Task { await deleteFromRelay(stale) }
             }
         }
         defaults.set(true, forKey: Self.installedKey)
+    }
+
+    /// A relay row whose keys are gone keeps delivering alerts nothing can
+    /// decrypt, shown as the relay's placeholder text. So a delete is kept
+    /// until the relay confirms it, and retried on later launches.
+    @MainActor
+    private func deleteFromRelay(_ regs: [PushRegistration]) async {
+        guard !regs.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        let pending = defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []
+        defaults.set(pending + regs.map { "\($0.relayUrl)/v1/register/\($0.id)" }, forKey: Self.pendingDeletesKey)
+        await flushRelayDeletes()
+    }
+
+    @MainActor
+    private func flushRelayDeletes() async {
+        for url in UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? [] {
+            guard let (status, _) = try? await relayRequest("DELETE", url, body: nil), status == 204 else { continue }
+            let left = (UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? []).filter { $0 != url }
+            UserDefaults.standard.set(left, forKey: Self.pendingDeletesKey)
+        }
     }
 
     private func activeOrigin() -> String? { serverConfig?.activePushKey }
@@ -427,7 +444,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
                 // Only a missing row justifies replacing its endpoint and keys.
                 guard status == 404 else { throw URLError(.badServerResponse) }
             } else {
-                _ = try? await relayRequest("DELETE", "\(existing.relayUrl)/v1/register/\(existing.id)", body: nil)
+                await deleteFromRelay([existing])
             }
             regs.removeAll { $0.key == origin }
         }
@@ -447,7 +464,10 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         regs = try PushKeychain.loadAvailable()
         regs.removeAll { $0.key == origin }
         regs.append(reg)
-        guard PushKeychain.save(regs) else { throw URLError(.cannotCreateFile) }
+        guard PushKeychain.save(regs) else {
+            await deleteFromRelay([reg])
+            throw URLError(.cannotCreateFile)
+        }
         return reg
     }
 

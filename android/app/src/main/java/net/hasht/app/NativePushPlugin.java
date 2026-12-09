@@ -51,6 +51,8 @@ public class NativePushPlugin extends Plugin {
     @Override
     public void load() {
         deliverPendingTap();
+        Context context = getContext();
+        network.execute(() -> PushRelay.flushDeletes(context));
     }
 
     // --- From the page
@@ -221,7 +223,7 @@ public class NativePushPlugin extends Plugin {
             gone = PushRelay.dropLocal(context, origin);
             PushNotifications.forget(context, origin);
         }
-        network.execute(() -> PushRelay.deleteRegistrations(gone));
+        network.execute(() -> PushRelay.deleteRegistrations(context, gone));
     }
 
     static String activeBackendOrigin(Context context) {
