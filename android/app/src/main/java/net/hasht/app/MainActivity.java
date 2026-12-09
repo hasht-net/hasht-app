@@ -127,7 +127,6 @@ public class MainActivity extends BridgeActivity {
         }
         super.onCreate(savedInstanceState);
         ServerConfigPlugin.applySavedTheme(this, getBridge().getWebView(), getBridge().getConfig().getServerUrl() != null);
-        KeyboardDismissAnimation.install(getWindow().getDecorView(), getBridge().getWebView());
         loadRecovery = new LoadRecovery(this, getBridge().getWebView());
         getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery));
         if (HashtWebViewClient.holdAfterCrash) {
