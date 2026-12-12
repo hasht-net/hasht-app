@@ -22,11 +22,11 @@
     "@capacitor/keyboard": "^9.0.0",
     "@capacitor/preferences": "^9.0.2",
     "@capacitor/status-bar": "^9.0.2",
-    "@fontsource-variable/manrope": "^5.3.0"
+    "@fontsource-variable/manrope": "^5.3.2"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   }
 }
