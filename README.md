@@ -27,7 +27,13 @@ returns `unavailable`.
 
 On first launch, the instance picker offers Hasht Cloud (`chat.hasht.net`) or a
 self-hosted server. Self-hosted URLs are checked through `/api/health` using a
-native request. The app remembers added instances and loads the active one on
+native request that doesn't follow redirects; an address that redirects to
+another origin is rejected with the address to use instead. The instance's
+display name is fetched alongside the check, waits at most 3 seconds, and is
+skipped when a name is already known. On Android the picker preconnects to
+saved servers so the first instance request reuses a warm connection; WebKit
+doesn't reuse connections opened from the picker, so iOS skips it. The app
+remembers added instances and loads the active one on
 later launches. Each saved entry has its own sign-in, so you can add the same
 backend more than once for different accounts. On upgrade, the first existing
 entry for each backend keeps its previous sign-in. Other browser storage is
@@ -75,7 +81,8 @@ root.
 
 `DeepLinks` (Swift and Java twins) picks the entry: none on that origin adds
 `chat.hasht.net` silently and asks first for any other host; one opens there;
-several use the default (`ServerConfig.setDefault`) or ask, with "Always use…"
+several use the default (`ServerConfig.setDefault`, "Open links here" in the
+picker, offered only when entries share an origin) or ask, with "Always use…"
 to set it. Invite and message links tapped inside the WebView that belong to a
 saved server or `chat.hasht.net` go through the same router. The page reports
 the signed-in account with `ServerConfig.setAccount` so the chooser can show
@@ -323,20 +330,32 @@ frontend's own background), then the theme the page last reported. Android
 launch screen. iOS's launch screen uses the `AppBackground` colour asset, which
 has the same two colours, and the webview is non-opaque so no default white
 canvas shows. The page's last `setTheme` is saved and replayed at launch for the
-active server.
+active server. The picker's own calls are never saved: iOS checks the calling
+frame at the bridge gate, Android only saves outside the picker.
+
+The picker paints that launch colour first, then fades in its own background.
+Once connect or add succeeds it shows a copy of the frontend's boot splash
+(`src/bootstrap.css`, kept in step with hasht-chat's `splash.css`), so the
+instance's splash paints over the same pixels. That load skips the native
+slow-load spinner (iOS) and "Connecting…" panel (Android); the timeout and
+error recovery still apply. Android recreates the activity to switch servers,
+so until the page reports its theme it paints the window, WebView, bars and
+recovery panel in the splash colour and the picker's light/dark, never the
+entry's saved theme (in memory only).
 
 ## Checks
 
 ```sh
 npx tsc --noEmit
 npm run build
-node --test scripts/account-session.test.mjs
+node --test scripts/account-session.test.mjs scripts/normalize.test.mjs
 scripts/test-webpush-ios.sh
 scripts/test-share-ios.sh
 scripts/test-deeplinks-ios.sh
 scripts/test-signup-prefill-ios.sh
 scripts/test-attachments-ios.sh
 scripts/test-plugin-gate-ios.sh
+scripts/test-probe-ios.sh
 (cd android && ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest)
 (cd ios/App && xcodebuild -scheme App -destination 'generic/platform=iOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO build)

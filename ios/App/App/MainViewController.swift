@@ -78,6 +78,7 @@ class MainViewController: CAPBridgeViewController {
             recovery.returnToPicker = { [weak self] in self?.returnToServers() }
             recoveryDelegate = recovery
             webView.navigationDelegate = recovery
+            AppReadySignal.install(in: webView.configuration.userContentController, for: recovery)
         }
         if let webView = webView {
             serverConfig.installAccountSession(in: webView)
@@ -95,6 +96,12 @@ class MainViewController: CAPBridgeViewController {
             linkDelegate?.serverConfig = serverConfig
             webView.uiDelegate = linkDelegate
         }
+    }
+
+    /// The next load leaves the picker, whose splash is already up: no spinner
+    /// over it. The timeout and error recovery still apply.
+    func quietNextLoad() {
+        recoveryDelegate?.quietNextLoad = true
     }
 
     private func hideLoadRecovery() {
@@ -196,6 +203,8 @@ class MainViewController: CAPBridgeViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // super just started the picker; a saved server replaces it at once.
+        serverConfig.startLaunchLoad()
         observeKeyboard()
         // A left-edge swipe walks back through the server's own pages, and
         // from its first page to the picker (as `ServerConfig.reset` would;
@@ -362,6 +371,8 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     var hideRecovery: (() -> Void)?
     var showLoading: (() -> Void)?
     var hideLoading: (() -> Void)?
+    /// Skips the slow-load spinner for the next navigation only.
+    var quietNextLoad = false
     /// A new main-frame document replaced the old one, including reloads and
     /// the picker. Not called for a load that fails or a same-page navigation.
     var pageCommitted: (() -> Void)?
@@ -377,6 +388,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     }
 
     func reset() {
+        awaitingMount = false
         generation += 1
         watchdog?.cancel()
         watchdog = nil
@@ -454,6 +466,8 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         // WKWebView.url can still name the bundled picker at this point.
         retryURL = requestedURL ?? webView.url
         requestedURL = nil
+        let quiet = quietNextLoad
+        quietNextLoad = false
         guard let scheme = retryURL?.scheme, ["http", "https"].contains(scheme) else { return }
         let expected = generation
         let work = DispatchWorkItem { [weak self] in
@@ -462,6 +476,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         }
         watchdog = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
+        if quiet { return }
         let slow = DispatchWorkItem { [weak self] in
             guard let self = self, self.generation == expected, !self.failed else { return }
             self.showLoading?()
@@ -472,6 +487,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         original.webView?(webView, didCommit: navigation)
+        appMounted = false
         if let item = webView.backForwardList.currentItem {
             itemEntries.setObject((activeEntry?() ?? "") as NSString, forKey: item)
         }
@@ -485,6 +501,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     }
 
     private func completed() {
+        awaitingMount = false
         generation += 1
         watchdog?.cancel()
         stopSlowLoad()
@@ -499,7 +516,26 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
             completed()
             return
         }
+        // The app usually mounts before the load event, so its signal may
+        // already be in; otherwise it or the polling below settles the load.
+        if appMounted { return completed() }
+        awaitingMount = true
         checkAppReady(webView, expected: generation)
+    }
+
+    /// This document's `#app` reported it mounted (AppReadySignal). Cleared
+    /// on each commit: a document only signals after its own commit.
+    private var appMounted = false
+    /// didFinish ran for the current load and is waiting for the app.
+    private var awaitingMount = false
+
+    func appReadySignal(frame: WKFrameInfo, in webView: WKWebView) {
+        guard frame.isMainFrame, let active = activeOrigin?(),
+              PluginCallGate.originKey(frame.securityOrigin) == active,
+              webView.url.map(ServerConfigPlugin.originKey) == active
+        else { return }
+        appMounted = true
+        if awaitingMount, !failed { completed() }
     }
 
     private func checkAppReady(_ webView: WKWebView, expected: Int, attemptsLeft: Int = 24) {
@@ -564,5 +600,40 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         original.webView?(webView, didFailProvisionalNavigation: navigation, withError: error)
         handleFailure(webView, navigation: navigation, error: error)
+    }
+}
+
+/// Tells RecoveryNavigationDelegate the moment Hasht's `#app` mounts, instead
+/// of leaving it to the half-second poll (still the fallback, e.g. where a
+/// page's CSP or an old WebKit stops this). It only ends the loading state;
+/// the delegate checks the frame's origin against the active server.
+private final class AppReadySignal: NSObject, WKScriptMessageHandler {
+    private static let name = "hashtAppReady"
+    // The content controller retains this; the delegate lives with the view controller.
+    private weak var delegate: RecoveryNavigationDelegate?
+
+    static func install(in controller: WKUserContentController, for delegate: RecoveryNavigationDelegate) {
+        let handler = AppReadySignal()
+        handler.delegate = delegate
+        controller.add(handler, name: name)
+        controller.addUserScript(WKUserScript(source: """
+        (() => {
+          if (!/^https?:$/.test(location.protocol)) return;
+          const mounted = () => !!document.getElementById('app')?.childElementCount;
+          const post = () => { try { window.webkit.messageHandlers.\(name).postMessage(true); } catch (_) {} };
+          if (mounted()) return post();
+          const observer = new MutationObserver(() => {
+            if (!mounted()) return;
+            observer.disconnect();
+            post();
+          });
+          observer.observe(document, {childList: true, subtree: true});
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let webView = message.webView else { return }
+        delegate?.appReadySignal(frame: message.frameInfo, in: webView)
     }
 }

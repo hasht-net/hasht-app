@@ -33,7 +33,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx tsc --noEmit
-          node --test scripts/account-session.test.mjs
+          node --test scripts/account-session.test.mjs scripts/normalize.test.mjs
           npm run build
           npx cap sync android
       - name: Compile and unit test Android

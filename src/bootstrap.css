@@ -5,7 +5,8 @@
    by hand. It follows the system theme: no instance setting reaches it. */
 
 /* Latin subsets only: the package's stylesheet bundles every script, and the
-   picker's own text is English. Other names fall back to the system font. */
+   picker's own text is English. Other names fall back to the system font.
+   index.html preloads the latin file, so swap rarely shows the fallback. */
 @font-face {
   font-family: 'Manrope Variable';
   font-style: normal;
@@ -27,31 +28,59 @@
   --font-ui: 'Manrope Variable', 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --brand: #414fd4;
   --brand-hover: #313aa0;
+  --danger: #f23f43;
+  --text-on-fill: #fff;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 16px; /* Matches the chat sidebar’s top-left corner. */
+  --radius-pill: 999px;
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 0.12s;
+  --duration-base: 0.15s;
+  --duration-moderate: 0.2s;
+  --focus-ring: 2px solid var(--brand-text);
+  --font-size-2xs: 0.625rem;
+  --font-size-xs: 0.6875rem;
+  --font-size-sm: 0.75rem;
+  --font-size-md: 0.8125rem;
+  --font-size-base: 0.875rem;
+  --font-size-lg: 0.9375rem;
+  --font-size-xl: 1rem;
+  --font-size-2xl: 1.125rem;
   --glass-blur: blur(24px) saturate(180%);
 
   --bg-rail: #0e0f11;
+  --bg-floating: #0e0f11;
+  --bg-primary: #1c1d21;
   --bg-input: #24262b;
   --bg-hover: rgba(78, 80, 88, 0.42);
   --border: rgba(255, 255, 255, 0.06);
   --border-strong: rgba(255, 255, 255, 0.16);
   --brand-text: #99a2f5;
-  --danger: #f23f43;
   --danger-text: #f8797c;
   --text-normal: #dbdee1;
   --text-bright: #f2f3f5;
   --text-muted: #a2a8b1;
+  --text-faint: #969ba4;
+  --scrim: rgba(0, 0, 0, 0.6);
   --glass-bg: rgba(10, 10, 12, 0.6);
   --glass-border: rgba(255, 255, 255, 0.1);
   --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 12px 40px -8px rgba(0, 0, 0, 0.6);
+  /* Sign-in card fields (auth-shell.css .auth-panel). */
+  --field-bg: rgba(0, 0, 0, 0.28);
+  --field-border: rgba(255, 255, 255, 0.08);
+  /* Action sheet grouped-list colours (app-design-system.css). */
+  --sheet-bg: var(--bg-floating);
+  --sheet-card: var(--bg-primary);
   color-scheme: dark;
 }
 
 @media (prefers-color-scheme: light) {
   :root {
     --bg-rail: #e8eaec;
+    --bg-floating: #ffffff;
+    --bg-primary: #ffffff;
     --bg-input: #ebedef;
     --bg-hover: rgba(6, 6, 7, 0.06);
     --border: rgba(6, 6, 7, 0.08);
@@ -61,50 +90,86 @@
     --text-normal: #060607;
     --text-bright: #060607;
     --text-muted: #3d3f45;
+    --text-faint: #5a5c63;
+    --scrim: rgba(6, 6, 7, 0.32);
     --glass-bg: rgba(255, 255, 255, 0.78);
     --glass-border: rgba(0, 0, 0, 0.12);
     --glass-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 12px 40px -8px rgba(0, 0, 0, 0.3);
+    --field-bg: rgba(255, 255, 255, 0.45);
+    --field-border: rgba(0, 0, 0, 0.08);
+    --sheet-bg: #f2f3f5;
+    --sheet-card: var(--bg-floating);
     color-scheme: light;
   }
 }
 
 * { box-sizing: border-box; }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  touch-action: manipulation;
+  /* html keeps the launch colour (index.html); a bounce would show it. */
+  overscroll-behavior: none;
+}
+
 body {
   margin: 0;
   min-height: 100svh;
-  background: var(--bg-rail);
   color: var(--text-normal);
   font: 16px/1.5 var(--font-ui);
-  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
 }
+@media (prefers-color-scheme: light) {
+  body { -webkit-font-smoothing: auto; -moz-osx-font-smoothing: auto; }
+}
 
-/* The same brand-tinted blobs as the sign-in screen, so the glass has
-   something to blur. */
-body::before {
+/* The rail colour and the sign-in screen's brand-tinted blobs (auth-shell.css
+   .auth-glow), so the glass has something to blur. Both fade in over the
+   launch colour; opacity only, so it stays on the compositor. */
+body::before,
+body::after {
   content: "";
   position: fixed;
-  inset: -25%;
   z-index: 0;
+  pointer-events: none;
+  animation: fade-in var(--duration-moderate) ease-out both;
+}
+body::before { inset: 0; background: var(--bg-rail); }
+body::after {
+  inset: -25%;
   background:
     radial-gradient(38% 42% at 22% 28%, color-mix(in srgb, var(--brand) 45%, transparent), transparent 70%),
     radial-gradient(42% 46% at 80% 72%, color-mix(in srgb, var(--brand) 32%, transparent), transparent 72%),
     radial-gradient(30% 34% at 62% 15%, color-mix(in srgb, var(--brand) 22%, transparent), transparent 70%);
   filter: blur(64px);
-  pointer-events: none;
 }
+
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-out { to { opacity: 0; } }
+
+:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+
+[hidden] { display: none !important; }
 
 .wizard {
   position: relative;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
   max-width: 440px;
   margin: 0 auto;
-  padding: max(40px, calc(var(--hasht-safe-area-top, env(safe-area-inset-top)) + 24px)) 16px
-    calc(max(24px, calc(var(--hasht-safe-area-bottom, env(safe-area-inset-bottom)) + 16px)) + var(--hasht-keyboard-inset, 0px));
+  padding:
+    max(40px, calc(var(--hasht-safe-area-top, env(safe-area-inset-top)) + 24px))
+    max(16px, var(--hasht-safe-area-right, env(safe-area-inset-right)))
+    calc(max(24px, calc(var(--hasht-safe-area-bottom, env(safe-area-inset-bottom)) + 16px)) + var(--hasht-keyboard-inset, 0px))
+    max(16px, var(--hasht-safe-area-left, env(safe-area-inset-left)));
 }
-
-[hidden] { display: none !important; }
+/* Centred when it fits, top-aligned when it doesn't, like the sign-in card. */
+.wizard-inner { margin-block: auto; width: 100%; }
 
 /* Held back until the saved list is known, or returning users see the first-run
    cards and then a jump. The delayed animation reveals them anyway if the
@@ -114,23 +179,38 @@ body::before {
   from { visibility: hidden; }
   to { visibility: visible; }
 }
+/* Backwards only: a lingering transform would outlive the entrance. */
+html:not(.loading) .wizard-inner { animation: rise 0.32s var(--ease-out-quint) backwards; }
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 
 .brand { text-align: center; margin-bottom: 20px; }
 .brand-mark {
   width: 56px;
   height: 56px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   display: block;
-  margin: 0 auto 14px;
+  margin: 0 auto 0.6rem;
   filter: drop-shadow(0 8px 22px color-mix(in srgb, var(--brand) 40%, transparent));
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.brand-name {
+  margin: 0 0 1.25rem;
+  font-weight: 700;
+  font-size: var(--font-size-lg);
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
 }
 h1 {
-  font-size: 1.6rem;
+  font-size: 1.4rem;
   font-weight: 800;
+  line-height: 1.3;
   color: var(--text-bright);
-  margin: 0 0 4px;
+  margin: 0;
 }
-.tagline { color: var(--text-muted); margin: 0; font-size: 0.95rem; }
+.tagline { color: var(--text-muted); margin: 0.35rem 0 0; font-size: var(--font-size-base); }
+.tagline:empty { display: none; }
 
 .glass {
   background-color: var(--glass-bg);
@@ -138,6 +218,12 @@ h1 {
   box-shadow: var(--glass-shadow);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass { background-color: var(--bg-floating); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background-color: var(--bg-floating); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 
 .panel {
@@ -147,7 +233,7 @@ h1 {
 }
 
 h2 {
-  font-size: 0.75rem;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -155,26 +241,29 @@ h2 {
   margin: 2px 4px 10px;
 }
 /* The spacing lives on the row, so the heading and "+" share one center line. */
-.panel-head { display: flex; align-items: center; justify-content: space-between; margin: -4px -4px 6px 0; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; margin: -8px -8px 6px 0; }
 .panel-head h2 { margin: 0 4px; line-height: 1; }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   flex: none;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-lg);
   background: none;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, transform 0.08s ease;
 }
+.icon-btn:active { transform: scale(0.94); }
 .icon-btn:active, .icon-btn[aria-expanded="true"] { background: var(--bg-hover); color: var(--text-bright); }
 .icon-btn svg { width: 20px; height: 20px; fill: currentColor; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .icon-btn.more svg { stroke: none; }
-.add-toggle svg { transition: transform 0.15s ease; }
+.add-toggle svg { transition: transform var(--duration-base) ease; }
 .add-toggle[aria-expanded="true"] svg { transform: rotate(45deg); }
 
 .servers { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -182,24 +271,49 @@ h2 {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--bg-input);
+  overflow: hidden;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .server[data-active="true"] { border-color: var(--brand-text); }
-.server-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 0; }
+.server-head { display: flex; align-items: center; gap: 2px; padding-right: 4px; }
 .meta {
   flex: 1;
   min-width: 0;
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   text-align: left;
   background: none;
   border: 0;
   color: inherit;
   font: inherit;
-  padding: 8px 4px 8px 14px;
+  padding: 10px 4px 10px 12px;
   cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
 }
+.meta:active { background: var(--bg-hover); }
+.meta:focus-visible { outline-offset: -2px; border-radius: var(--radius-lg); }
+.meta-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+
+/* Initials on the avatar colour, like chat's server rail (.rail-badge). */
+.tile {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-on-fill);
+  font-weight: 700;
+  font-size: var(--font-size-lg);
+  letter-spacing: 0.02em;
+}
+
 .name-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.name {
+.name, .sheet-title {
   font-weight: 700;
   color: var(--text-bright);
   overflow: hidden;
@@ -209,7 +323,7 @@ h2 {
 .sub {
   display: flex;
   gap: 6px;
-  font-size: 0.82rem;
+  font-size: var(--font-size-md);
   color: var(--text-muted);
   min-width: 0;
 }
@@ -220,41 +334,18 @@ h2 {
 
 .badge {
   flex: none;
-  font-size: 0.66rem;
+  font-size: var(--font-size-2xs);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--brand-text);
   border: 1px solid currentColor;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 0 7px;
   line-height: 1.6;
 }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 2px 12px 12px 14px;
-}
-.actions .confirm { flex-basis: 100%; margin: 0 0 2px; font-size: 0.88rem; color: var(--text-normal); }
-.chip {
-  font: inherit;
-  font-size: 0.85rem;
-  font-weight: 600;
-  padding: 7px 12px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-strong);
-  background: transparent;
-  color: var(--text-bright);
-  cursor: pointer;
-}
-.chip.danger { color: var(--danger-text); }
-.chip.danger-fill { background: var(--danger); border-color: transparent; color: #fff; }
-.chip.primary-chip { background: var(--brand); border-color: transparent; color: #fff; }
-.rename { display: flex; gap: 8px; width: 100%; }
-.rename input { flex: 1; min-width: 0; padding: 7px 10px; }
+.server > .alert { margin: 0 12px 12px; }
 
 .card {
   border: 1px solid var(--border-strong);
@@ -269,6 +360,7 @@ h2 {
   display: grid;
   gap: 2px;
   width: 100%;
+  min-height: 44px;
   text-align: left;
   background: none;
   border: 0;
@@ -276,42 +368,372 @@ h2 {
   font: inherit;
   padding: 12px 14px;
   cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
 }
-.card-title { font-weight: 700; color: var(--text-bright); display: flex; align-items: center; gap: 8px; }
-.card-sub { color: var(--text-muted); font-size: 0.85rem; }
+.card:not(.selected) .card-head:active { background: var(--bg-hover); }
+.card-head:focus-visible { outline-offset: -2px; border-radius: var(--radius-lg); }
+.card-title { font-weight: 700; color: var(--text-bright); }
+.card-sub { color: var(--text-muted); font-size: var(--font-size-md); }
+/* Display, not a height animation: the opacity/transform entrance stays off
+   the layout path. */
 .card-body { display: none; padding: 0 14px 14px; }
-.card.selected .card-body { display: block; }
+.card.selected .card-body { display: block; animation: body-in 0.2s var(--ease-out-quint) backwards; }
+@keyframes body-in { from { opacity: 0; transform: translateY(-4px); } }
 
-form { display: grid; gap: 10px; }
-input {
+form { display: grid; gap: 10px; margin: 0; }
+
+/* Floating-label field: chat's floating-field.css, tinted like the sign-in card. */
+.field { position: relative; }
+.field-control {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 1.35rem 0.85rem 0.5rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text-normal);
   font: inherit;
   /* 16px: below that iOS zooms the page in on focus. */
   font-size: 16px;
-  padding: 11px 12px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-rail);
-  color: var(--text-normal);
-  width: 100%;
+  line-height: 1.2;
+  transition: border-color var(--duration-base) ease;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
-input:focus { outline: none; border-color: var(--brand-text); }
-.primary {
-  font: inherit;
-  font-size: 0.95rem;
-  font-weight: 700;
+.field-control::placeholder { color: transparent; }
+.field-control:focus::placeholder { color: var(--text-faint); }
+.field-control:focus { outline: none; border-color: var(--brand-text); }
+.field-control[aria-invalid="true"] { border-color: var(--danger-text); }
+.field-label {
+  position: absolute;
+  top: 50%;
+  left: 0.85rem;
+  right: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-lg);
+  color: var(--text-muted);
+  pointer-events: none;
+  transform: translateY(-50%);
+  transform-origin: left center;
+  transition: transform var(--duration-base) ease, color var(--duration-base) ease;
+}
+.field-control:focus ~ .field-label,
+.field-control:not(:placeholder-shown) ~ .field-label { transform: translateY(-1.35rem) scale(0.78); }
+.field-control:focus ~ .field-label { color: var(--brand-text); }
+.field-label .optional { color: var(--text-faint); }
+
+.primary,
+.btn-outline,
+.btn-danger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   width: 100%;
-  padding: 12px;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color var(--duration-base) ease, opacity var(--duration-base) ease, transform 0.08s ease;
+}
+/* auth-shell.css .auth-submit */
+.primary {
+  padding: 0.75rem;
   border: 0;
-  border-radius: var(--radius-lg);
   background: var(--brand);
-  color: #fff;
+  color: var(--text-on-fill);
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+}
+.primary:active:not(:disabled) { background: var(--brand-hover); transform: scale(0.97); }
+/* app-design-system.css .btn-outline */
+.btn-outline {
+  padding: 10px 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-normal);
+  font-size: var(--font-size-base);
+  font-weight: 600;
+}
+.btn-outline:active:not(:disabled) { background: var(--bg-hover); transform: scale(0.97); }
+/* app-design-system.css .btn-danger */
+.btn-danger {
+  padding: 8px 14px;
+  border: 0;
+  background: var(--danger);
+  color: var(--text-on-fill);
+  font-size: var(--font-size-base);
+  font-weight: 600;
+}
+.btn-danger:active:not(:disabled) { filter: brightness(1.1); transform: scale(0.97); }
+:is(.primary, .btn-outline, .btn-danger):disabled { opacity: 0.6; cursor: not-allowed; }
+/* Working, not inert: full strength with a spinner (chat's .btn-outline.is-loading). */
+:is(.primary, .btn-outline, .btn-danger)[aria-busy="true"] { opacity: 1; cursor: wait; }
+
+/* While one native action is out, everything else reads as unavailable. */
+.busy :is(.meta, .card-head, .icon-btn, .primary, .action-sheet-item):not([aria-busy="true"]) {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.busy .server[aria-busy="true"] .meta { opacity: 1; }
+
+.spinner {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  animation: spin 0.7s linear infinite;
+}
+.icon-btn .spinner { width: 18px; height: 18px; fill: none; stroke: currentColor; }
+.spinner circle { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 40 100; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* auth-shell.css .auth-alert-error */
+.alert {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger-text);
+  font-size: var(--font-size-base);
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.card-body > .alert { margin-bottom: 10px; }
+#load-error { display: grid; gap: 10px; }
+
+/* ---------- action sheet: chat's app-design-system.css .action-sheet ---------- */
+
+.sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: fade-in 0.18s ease both;
+}
+/* Solid, not chat's glass: the panel behind already blurs, and a second
+   full-width backdrop-filter is the costliest thing on a mid-range phone. */
+.action-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 480px;
+  max-height: calc(100% - 48px - var(--hasht-safe-area-top, env(safe-area-inset-top)));
+  margin: 0 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 max(12px, var(--hasht-safe-area-right, env(safe-area-inset-right)))
+    calc(12px + max(var(--hasht-safe-area-bottom, env(safe-area-inset-bottom)), var(--hasht-keyboard-inset, 0px)))
+    max(12px, var(--hasht-safe-area-left, env(safe-area-inset-left)));
+  border-radius: 28px 28px 0 0;
+  border: 1px solid var(--glass-border);
+  border-bottom: 0;
+  background: var(--sheet-bg);
+  box-shadow: var(--glass-shadow);
+  animation: sheet-in 0.32s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+.action-sheet > * { flex-shrink: 0; }
+.sheet-layer.closing .sheet-scrim { animation: fade-out 0.18s ease both; }
+.sheet-layer.closing .action-sheet { animation: sheet-out 0.18s cubic-bezier(0.4, 0, 1, 1) both; }
+.sheet-layer.dragging .action-sheet { animation: none; transition: none; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes sheet-out { from { transform: var(--sheet-drag, translateY(0)); } to { transform: translateY(100%); } }
+
+.sheet-grabber {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 20px;
+  margin: 0 -12px -4px;
+  touch-action: none;
+}
+.sheet-grabber::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  width: 36px;
+  height: 5px;
+  margin-left: -18px;
+  border-radius: var(--radius-pill);
+  background: var(--text-faint);
+  opacity: 0.5;
+}
+.sheet-head { display: flex; align-items: center; gap: 12px; padding: 2px 4px; min-width: 0; touch-action: none; }
+.sheet-head-text { min-width: 0; display: grid; gap: 2px; }
+.sheet-host { font-size: var(--font-size-md); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-message { margin: 0 4px; font-size: var(--font-size-base); color: var(--text-normal); }
+.sheet-actions { display: flex; gap: 10px; }
+.sheet-actions > * { flex: 1; }
+.sheet-stack { display: grid; gap: 10px; }
+.action-sheet .field-control { --field-bg: var(--bg-input); --field-border: var(--border-strong); }
+
+.action-sheet-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--sheet-card) 72%, transparent);
+  overflow: hidden;
+}
+.action-sheet-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px;
+  border: 0;
+  /* Hairline between rows, iOS grouped-list style; the last row has none. */
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-normal);
+  font: inherit;
+  font-size: var(--font-size-xl);
+  text-align: left;
   cursor: pointer;
 }
-.primary:active:not([disabled]) { background: var(--brand-hover); }
-.primary[disabled] { opacity: 0.55; }
-#retry { margin-top: 10px; }
-.error { min-height: 1.5em; margin: 4px 4px 0; color: var(--danger-text); font-size: 0.9rem; }
+.action-sheet-item:last-child { border-bottom: none; }
+.action-sheet-item:active { background: var(--bg-hover); }
+.action-sheet-item:focus-visible { outline-offset: -2px; }
+.action-sheet-item svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  opacity: 0.6;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.action-sheet-item.danger { color: var(--danger-text); }
+.item-text { display: grid; gap: 2px; padding: 10px 0; }
+.item-hint { font-size: var(--font-size-md); color: var(--text-muted); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- hand-off splash ----------
+   A copy of chat's boot splash (keep in step with chat/frontend/src/splash.css),
+   shown once connect/add succeeds so the instance's own splash paints over
+   identical pixels. Built by bootstrap.ts on demand; costs nothing until then. */
+.splash-screen {
+  --splash-bg: #141518;
+  --splash-text: #d0d4dc;
+  --splash-muted: #a2a8b1;
+  --splash-brand-text: #99a2f5;
+  font-family: 'Avenir Next', 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: var(--splash-bg);
+  overflow: hidden;
+  animation: fade-in var(--duration-moderate) ease-out both;
+}
+@media (prefers-color-scheme: light) {
+  .splash-screen {
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+    --splash-bg: #f7f8f9;
+    --splash-text: #242933;
+    --splash-muted: #3d3f45;
+    --splash-brand-text: #414fd4;
+  }
+}
+.splash-gradient { position: absolute; inset: -25%; }
+.splash-gradient::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 32% 36% at 50% 48%,
+    color-mix(in srgb, var(--brand, #414fd4) 24%, transparent), transparent 100%);
+}
+.splash-hashes {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+}
+.splash-hash {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 64px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--splash-brand-text);
+  animation: splash-wave 1.45s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .splash-hash {
+    background-image: linear-gradient(135deg, #4f8cff 0%, #9b6bff 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    -webkit-text-stroke: 0.4px #7480f8;
+  }
+}
+.splash-hash:nth-child(2) { animation-delay: 0.12s; }
+.splash-hash:nth-child(3) { animation-delay: 0.24s; }
+@keyframes splash-wave {
+  0%, 70%, 100% { opacity: 0.7; transform: translateY(3px) rotate(-2.5deg); }
+  35% { opacity: 1; transform: translateY(-6px) rotate(2.5deg); }
+}
+.splash-caption { position: relative; text-align: center; width: min(360px, calc(100vw - 48px)); }
+.splash-name {
+  margin: 0 0 10px;
+  color: var(--splash-text);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+/* Empty here; held at chat's one-line height so nothing shifts when its
+   phrase arrives. */
+.splash-phrase { margin: 0; min-height: 21px; font-size: 14px; line-height: 1.5; color: var(--splash-muted); }
 
 @media (prefers-reduced-motion: reduce) {
-  .add-toggle svg { transition: none; }
+  body::before, body::after,
+  html:not(.loading) .wizard-inner,
+  .card.selected .card-body,
+  .splash-screen, .splash-hash,
+  .sheet-scrim { animation: none; }
+  .icon-btn, .meta, .card-head, .field-control, .field-label,
+  .primary, .btn-outline, .btn-danger, .add-toggle svg { transition: none; }
+  :is(.icon-btn, .primary, .btn-outline, .btn-danger):active:not(:disabled) { transform: none; }
+  /* As chat: the sheet fades rather than slides. */
+  .action-sheet { animation-name: fade-in; }
+  .sheet-layer.closing .action-sheet { animation-name: fade-out; }
 }
