@@ -487,7 +487,6 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         original.webView?(webView, didCommit: navigation)
-        appMounted = false
         if let item = webView.backForwardList.currentItem {
             itemEntries.setObject((activeEntry?() ?? "") as NSString, forKey: item)
         }
@@ -516,16 +515,10 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
             completed()
             return
         }
-        // The app usually mounts before the load event, so its signal may
-        // already be in; otherwise it or the polling below settles the load.
-        if appMounted { return completed() }
         awaitingMount = true
         checkAppReady(webView, expected: generation)
     }
 
-    /// This document's `#app` reported it mounted (AppReadySignal). Cleared
-    /// on each commit: a document only signals after its own commit.
-    private var appMounted = false
     /// didFinish ran for the current load and is waiting for the app.
     private var awaitingMount = false
 
@@ -534,8 +527,11 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
               PluginCallGate.originKey(frame.securityOrigin) == active,
               webView.url.map(ServerConfigPlugin.originKey) == active
         else { return }
-        appMounted = true
-        if awaitingMount, !failed { completed() }
+        // A replaced same-origin document can signal after the new commit.
+        // Treat it as a hint; only the current root can settle this load.
+        if awaitingMount, !failed {
+            checkAppReady(webView, expected: generation, attemptsLeft: 0)
+        }
     }
 
     private func checkAppReady(_ webView: WKWebView, expected: Int, attemptsLeft: Int = 24) {
@@ -605,8 +601,8 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
 
 /// Tells RecoveryNavigationDelegate the moment Hasht's `#app` mounts, instead
 /// of leaving it to the half-second poll (still the fallback, e.g. where a
-/// page's CSP or an old WebKit stops this). It only ends the loading state;
-/// the delegate checks the frame's origin against the active server.
+/// page's CSP or an old WebKit stops this). It only prompts a current-root
+/// check; the delegate also checks the frame's origin against the active server.
 private final class AppReadySignal: NSObject, WKScriptMessageHandler {
     private static let name = "hashtAppReady"
     // The content controller retains this; the delegate lives with the view controller.

@@ -108,6 +108,7 @@ scripts/test-signup-prefill-ios.sh
 scripts/test-attachments-ios.sh
 scripts/test-plugin-gate-ios.sh
 scripts/test-probe-ios.sh
+scripts/test-load-recovery-ios.sh
 cd android && ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest
 cd ios/App && xcodebuild -scheme App -destination 'generic/platform=iOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO build

@@ -1033,7 +1033,7 @@ public class ServerConfigPlugin extends Plugin {
         boolean picker = bridge.getConfig().getServerUrl() == null;
         if (picker) pickerDark = dark;
         // The page now paints its own colours; the hand-off's are done.
-        else handOffDark = null;
+        else handOffTheme.clear();
         if (!picker && active != null)
             prefs().edit().putString(KEY_THEME_ID, active)
                 .putBoolean(KEY_THEME_DARK, dark).putInt(KEY_THEME_COLOR, color).apply();
@@ -1057,8 +1057,7 @@ public class ServerConfigPlugin extends Plugin {
      */
     static void applySavedTheme(Activity activity, android.webkit.WebView webView, boolean instance) {
         SharedPreferences prefs = prefs(activity);
-        Boolean handOff = instance ? handOffDark : null;
-        if (!instance) handOffDark = null;
+        Boolean handOff = handOffTheme.darkFor(instance ? prefs.getString(KEY_ACTIVE, null) : null);
         if (handOff != null) {
             paint(activity, webView, handOff, handOff ? SPLASH_DARK : SPLASH_LIGHT);
         } else if (instance && hasSavedTheme(prefs)) {
@@ -1084,12 +1083,33 @@ public class ServerConfigPlugin extends Plugin {
     /** What the picker last painted (its setTheme), in memory only. */
     private static volatile Boolean pickerDark;
     /**
-     * Set by a picker connect/add, until the page reports its own theme: the
+     * Set by a picker connect/add, until that entry reports its theme or changes: the
      * recreated activity paints the splash colour in the picker's light/dark,
      * not the target entry's saved theme, so nothing flashes the other shade
      * before the page's splash. Never saved.
      */
-    private static volatile Boolean handOffDark;
+    private static final HandOffTheme handOffTheme = new HandOffTheme();
+
+    /** Entry IDs, not origins: two accounts on one server must not share this override. */
+    static final class HandOffTheme {
+        private String entryId;
+        private Boolean dark;
+
+        synchronized void begin(String entryId, boolean dark) {
+            this.entryId = entryId;
+            this.dark = dark;
+        }
+
+        synchronized Boolean darkFor(String activeId) {
+            if (activeId == null || !activeId.equals(entryId)) clear();
+            return dark;
+        }
+
+        synchronized void clear() {
+            entryId = null;
+            dark = null;
+        }
+    }
 
     private void beginHandOff() {
         Boolean dark = pickerDark;
@@ -1097,14 +1117,14 @@ public class ServerConfigPlugin extends Plugin {
             int mode = getContext().getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
             dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         }
-        handOffDark = dark;
+        handOffTheme.begin(activeId(), dark);
         LoadRecovery.quietNextStart();
     }
 
     static boolean savedThemeDark(Context context, boolean fallback) {
-        Boolean handOff = handOffDark;
-        if (handOff != null) return handOff;
         SharedPreferences prefs = prefs(context);
+        Boolean handOff = handOffTheme.darkFor(prefs.getString(KEY_ACTIVE, null));
+        if (handOff != null) return handOff;
         return hasSavedTheme(prefs) ? prefs.getBoolean(KEY_THEME_DARK, fallback) : fallback;
     }
 
