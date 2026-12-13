@@ -131,7 +131,9 @@ public class ServerConfigPlugin extends Plugin {
     public void load() {
         bridge.injectScriptBeforeLoad("native/account-session.js");
         String pending = pendingLinkUrl;
-        JSONObject active = activeServer(getContext());
+        // Parsed once per activity, in MainActivity.onCreate.
+        JSONObject active = getActivity() instanceof MainActivity
+            ? ((MainActivity) getActivity()).launchEntry() : activeServer(getContext());
         if (pending != null && active != null
             && originKey(Uri.parse(pending)).equals(originKey(Uri.parse(active.optString("url"))))) {
             pendingLinkUrl = null;
@@ -397,10 +399,12 @@ public class ServerConfigPlugin extends Plugin {
      * interface open to every frame. server.url alone scopes the bridge to the
      * instance; HashtWebViewClient keeps other-origin redirects in the webview.
      */
-    static CapConfig runtimeConfig(Context context) {
-        String url = activeServerUrl(context);
+    static CapConfig runtimeConfig(Context context, JSONObject active) {
+        String url = active == null ? null : active.optString("url", null);
         try {
-            JSONObject config = new JSONObject(readAsset(context, "capacitor.config.json"));
+            String bundled = bundledConfig;
+            if (bundled == null) bundledConfig = bundled = readAsset(context, "capacitor.config.json");
+            JSONObject config = new JSONObject(bundled);
             JSONObject server = config.optJSONObject("server");
             if (server == null) server = new JSONObject();
             server.remove("allowNavigation");
@@ -410,10 +414,15 @@ public class ServerConfigPlugin extends Plugin {
             config.put("server", server);
 
             File dir = context.getFilesDir();
-            try (Writer writer = new OutputStreamWriter(
-                     new FileOutputStream(new File(dir, "capacitor.config.json")),
-                     StandardCharsets.UTF_8)) {
-                writer.write(config.toString());
+            File file = new File(dir, "capacitor.config.json");
+            String text = config.toString();
+            // Every launch and server switch lands here, on the main thread;
+            // most rebuild the config this process last wrote.
+            if (!text.equals(writtenConfig) || !file.isFile()) {
+                try (Writer writer = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
+                    writer.write(text);
+                }
+                writtenConfig = text;
             }
             return CapConfig.loadFromFile(context, dir.getAbsolutePath());
         } catch (Exception e) {
@@ -421,6 +430,11 @@ public class ServerConfigPlugin extends Plugin {
             return null;
         }
     }
+
+    /** The packaged config, which can't change while the process lives. */
+    private static volatile String bundledConfig;
+    /** What this process last wrote to filesDir; null until it writes once. */
+    private static volatile String writtenConfig;
 
     private static String readAsset(Context context, String name) throws java.io.IOException {
         try (InputStream in = context.getAssets().open(name);
@@ -430,11 +444,6 @@ public class ServerConfigPlugin extends Plugin {
             while ((line = reader.readLine()) != null) out.append(line);
             return out.toString();
         }
-    }
-
-    private static String activeServerUrl(Context context) {
-        JSONObject active = activeServer(context);
-        return active == null ? null : active.optString("url", null);
     }
 
     // --- For NativeAuth. Static because switching servers recreates the
@@ -479,8 +488,12 @@ public class ServerConfigPlugin extends Plugin {
 
     /** Best-effort, off the main thread: null when the name can't be read. */
     static String fetchName(String base) {
+        return fetchName(base, 8000);
+    }
+
+    static String fetchName(String base, int timeoutMs) {
         try {
-            String appName = new JSONObject(get(base + "/api/instance-settings")).optString("app_name");
+            String appName = new JSONObject(get(base + "/api/instance-settings", timeoutMs)).optString("app_name");
             return appName.isEmpty() ? null : appName;
         } catch (Exception e) {
             return null;
@@ -506,32 +519,139 @@ public class ServerConfigPlugin extends Plugin {
             call.reject("That doesn't look like a valid address.");
             return;
         }
+        // Alongside the health check, not after it: one after the other cost a
+        // second connection's latency, and a stalled name its full timeout.
+        ProbeName name = new ProbeName(call.getBoolean("wantName", true));
+        if (name.wanted) new Thread(() -> name.finish(fetchName(base, (int) ProbeName.BUDGET_MS))).start();
         new Thread(() -> {
-            try {
-                String body = get(base + "/api/health");
-                if (!"ok".equals(new JSONObject(body).optString("status"))) {
-                    call.reject("That address doesn't look like a Hasht server.");
-                    return;
-                }
-            } catch (Exception e) {
-                call.reject("Couldn't reach that server: " + e.getMessage());
+            String failure = checkHealth(base + "/api/health");
+            if (failure != null) {
+                call.reject(failure);
                 return;
             }
 
             // Best-effort: a reachable instance with an unreadable name is
             // still fine to connect to.
-            String name = fetchName(base);
+            String found = name.await();
 
             JSObject result = new JSObject();
-            result.put("name", name != null ? name : Uri.parse(base).getHost());
+            result.put("name", found != null ? found : Uri.parse(base).getHost());
             call.resolve(result);
         }).start();
     }
 
-    private static String get(String url) throws Exception {
+    /** The probe's best-effort name, fetched alongside the health check. As iOS's ProbeName. */
+    static final class ProbeName {
+        /** From the probe's start: a slow name never holds up a healthy server longer. */
+        static final long BUDGET_MS = 3000;
+
+        final boolean wanted;
+        private final long deadline;
+        private final java.util.concurrent.CountDownLatch arrived = new java.util.concurrent.CountDownLatch(1);
+        private volatile String value;
+
+        ProbeName(boolean wanted) {
+            this(wanted, nowMs());
+        }
+
+        ProbeName(boolean wanted, long start) {
+            this.wanted = wanted;
+            deadline = start + BUDGET_MS;
+            if (!wanted) arrived.countDown();
+        }
+
+        synchronized void finish(String name) {
+            if (!wanted || arrived.getCount() == 0) return;
+            value = name;
+            arrived.countDown();
+        }
+
+        /** Monotonic; also runs in host unit tests, unlike SystemClock. */
+        static long nowMs() {
+            return System.nanoTime() / 1_000_000;
+        }
+
+        /** Blocks until the name arrives or the budget runs out. */
+        String await() {
+            try {
+                arrived.await(Math.max(0, deadline - nowMs()),
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return value;
+        }
+    }
+
+    /**
+     * Null when health answers ok, else the picker's error; copy matches iOS.
+     * Redirects are reported, never followed: an origin that only redirects
+     * would pass, be saved as server.url, and then load another host the
+     * bridge isn't scoped to.
+     */
+    private static String checkHealth(String health) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(health).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(8000);
+            int status = connection.getResponseCode();
+            if (status >= 300 && status < 400)
+                return probeRedirectMessage(health, connection.getHeaderField("Location"), status);
+            if (status != 200) return "That server returned " + status + ".";
+            StringBuilder body = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                     new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = reader.readLine()) != null; ) body.append(line);
+            }
+            if ("ok".equals(new JSONObject(body.toString()).optString("status"))) return null;
+            return NOT_HASHT;
+        } catch (JSONException e) {
+            // E.g. an app that answers every path with its HTML index.
+            return NOT_HASHT;
+        } catch (Exception e) {
+            String reason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            return "Couldn't reach that server: " + reason;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private static final String NOT_HASHT = "That address doesn't look like a Hasht server.";
+
+    /** The probe's error for a 3xx. Same cases and copy as iOS's ProbeRedirect. */
+    static String probeRedirectMessage(String request, String location, int status) {
+        String fallback = "That server returned " + status + ".";
+        if (location == null || location.trim().isEmpty()) return fallback;
+        try {
+            java.net.URI from = new java.net.URI(request);
+            String origin = displayOrigin(from.resolve(location.trim()));
+            if (origin == null) return fallback;
+            // Same origin: something other than the health endpoint answered.
+            if (origin.equals(displayOrigin(from))) return NOT_HASHT;
+            return "That address redirects to " + origin + " — use that address instead.";
+        } catch (java.net.URISyntaxException | IllegalArgumentException e) {
+            return fallback;
+        }
+    }
+
+    /** scheme://host[:port] the way the picker would save it. */
+    private static String displayOrigin(java.net.URI url) {
+        String scheme = url.getScheme() == null ? null : url.getScheme().toLowerCase(java.util.Locale.ROOT);
+        String host = url.getHost() == null ? null : url.getHost().toLowerCase(java.util.Locale.ROOT);
+        if (!"https".equals(scheme) && !"http".equals(scheme) || host == null) return null;
+        if (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.isEmpty()) return null;
+        int port = url.getPort();
+        boolean defaultPort = port == -1 || ("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80);
+        return scheme + "://" + host + (defaultPort ? "" : ":" + port);
+    }
+
+    private static String get(String url, int timeoutMs) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(8000);
+        connection.setConnectTimeout(timeoutMs);
+        connection.setReadTimeout(timeoutMs);
         try {
             if (connection.getResponseCode() != 200) {
                 throw new Exception("server returned " + connection.getResponseCode());
@@ -609,6 +729,7 @@ public class ServerConfigPlugin extends Plugin {
             all.put(entry);
             saveServers(all);
             setActiveId(entry.getString("id"));
+            beginHandOff();
             restart();
 
             JSObject result = new JSObject();
@@ -631,6 +752,7 @@ public class ServerConfigPlugin extends Plugin {
                 return;
             }
             setActiveId(id);
+            beginHandOff();
             restart();
             call.resolve();
         } catch (JSONException e) {
@@ -793,7 +915,13 @@ public class ServerConfigPlugin extends Plugin {
                     if (!prefs().edit().putString(KEY_REMOVED, removed.toString()).commit()) {
                         call.reject("Could not save server removal."); return;
                     }
-                    NativePushPlugin.unregister(getContext(), entry.optBoolean("legacySession") ? origin : id);
+                    try {
+                        NativePushPlugin.unregister(getContext(), entry.optBoolean("legacySession") ? origin : id);
+                    } catch (IllegalStateException failure) {
+                        // The tombstone is committed; the entry must still leave
+                        // the list, the active slot and the default below.
+                        android.util.Log.w("ServerConfig", "push cleanup failed for a removed server", failure);
+                    }
                     getActivity().runOnUiThread(() -> clearSavedAccount(origin, key));
                 }
             }
@@ -898,25 +1026,41 @@ public class ServerConfigPlugin extends Plugin {
             call.reject("not a color");
             return;
         }
-        // Kept for the next launch, which otherwise starts on the system's
-        // light/dark until the page reports a theme pinned the other way. Not
-        // the picker's: its colours are its own, not the instance's.
-        if (bridge.getConfig().getServerUrl() != null)
-            prefs().edit().putBoolean(KEY_THEME_DARK, dark).putInt(KEY_THEME_COLOR, color).apply();
+        // Kept for the next launch into this entry, which otherwise starts on
+        // the system's light/dark until the page reports a theme pinned the
+        // other way. Not the picker's (no server.url): its colours are its own.
+        String active = activeId();
+        boolean picker = bridge.getConfig().getServerUrl() == null;
+        if (picker) pickerDark = dark;
+        // The page now paints its own colours; the hand-off's are done.
+        else handOffTheme.clear();
+        if (!picker && active != null)
+            prefs().edit().putString(KEY_THEME_ID, active)
+                .putBoolean(KEY_THEME_DARK, dark).putInt(KEY_THEME_COLOR, color).apply();
         getActivity().runOnUiThread(() -> paint(getActivity(), getBridge().getWebView(), dark, color));
         call.resolve();
     }
 
     private static final String KEY_THEME_DARK = "themeDark";
     private static final String KEY_THEME_COLOR = "themeColor";
+    /** The entry that reported it: another entry's pinned theme must not replay. As iOS savedTheme(). */
+    private static final String KEY_THEME_ID = "themeServerId";
+
+    private static boolean hasSavedTheme(SharedPreferences prefs) {
+        String active = prefs.getString(KEY_ACTIVE, null);
+        return active != null && prefs.contains(KEY_THEME_COLOR) && active.equals(prefs.getString(KEY_THEME_ID, null));
+    }
 
     /**
-     * At startup: the last theme an instance reported, or the night-mode
-     * resource before any and for the picker.
+     * At startup: the last theme the active entry reported, or the night-mode
+     * resource before any, for another entry, and for the picker.
      */
     static void applySavedTheme(Activity activity, android.webkit.WebView webView, boolean instance) {
         SharedPreferences prefs = prefs(activity);
-        if (instance && prefs.contains(KEY_THEME_COLOR)) {
+        Boolean handOff = handOffTheme.darkFor(instance ? prefs.getString(KEY_ACTIVE, null) : null);
+        if (handOff != null) {
+            paint(activity, webView, handOff, handOff ? SPLASH_DARK : SPLASH_LIGHT);
+        } else if (instance && hasSavedTheme(prefs)) {
             paint(activity, webView, prefs.getBoolean(KEY_THEME_DARK, false), prefs.getInt(KEY_THEME_COLOR, Color.BLACK));
         } else {
             // The config's backgroundColor is one fixed shade for both modes.
@@ -933,8 +1077,55 @@ public class ServerConfigPlugin extends Plugin {
         bars.setAppearanceLightNavigationBars(!dark);
     }
 
+    // chat's splash.css --splash-bg, which the picker's hand-off splash copies.
+    private static final int SPLASH_DARK = 0xFF141518;
+    private static final int SPLASH_LIGHT = 0xFFF7F8F9;
+    /** What the picker last painted (its setTheme), in memory only. */
+    private static volatile Boolean pickerDark;
+    /**
+     * Set by a picker connect/add, until that entry reports its theme or changes: the
+     * recreated activity paints the splash colour in the picker's light/dark,
+     * not the target entry's saved theme, so nothing flashes the other shade
+     * before the page's splash. Never saved.
+     */
+    private static final HandOffTheme handOffTheme = new HandOffTheme();
+
+    /** Entry IDs, not origins: two accounts on one server must not share this override. */
+    static final class HandOffTheme {
+        private String entryId;
+        private Boolean dark;
+
+        synchronized void begin(String entryId, boolean dark) {
+            this.entryId = entryId;
+            this.dark = dark;
+        }
+
+        synchronized Boolean darkFor(String activeId) {
+            if (activeId == null || !activeId.equals(entryId)) clear();
+            return dark;
+        }
+
+        synchronized void clear() {
+            entryId = null;
+            dark = null;
+        }
+    }
+
+    private void beginHandOff() {
+        Boolean dark = pickerDark;
+        if (dark == null) {
+            int mode = getContext().getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            dark = mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        }
+        handOffTheme.begin(activeId(), dark);
+        LoadRecovery.quietNextStart();
+    }
+
     static boolean savedThemeDark(Context context, boolean fallback) {
-        return prefs(context).getBoolean(KEY_THEME_DARK, fallback);
+        SharedPreferences prefs = prefs(context);
+        Boolean handOff = handOffTheme.darkFor(prefs.getString(KEY_ACTIVE, null));
+        if (handOff != null) return handOff;
+        return hasSavedTheme(prefs) ? prefs.getBoolean(KEY_THEME_DARK, fallback) : fallback;
     }
 
     /**

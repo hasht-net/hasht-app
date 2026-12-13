@@ -7,78 +7,114 @@
     <meta name="theme-color" content="#0e0f11" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#e8eaec" media="(prefers-color-scheme: light)" />
     <title>Hasht</title>
-    <!-- First paint, before the stylesheet: bootstrap.css's --bg-rail. -->
+    <!-- First paint, before the stylesheet: the launch screen's colour (iOS
+         AppBackground, Android hasht_window_background), so opening the app
+         shows one shade. bootstrap.css fades --bg-rail in over it. -->
     <style>
-      html { background: #0e0f11; }
-      @media (prefers-color-scheme: light) { html { background: #e8eaec; } }
+      html { background: #131417; }
+      @media (prefers-color-scheme: light) { html { background: #fff; } }
     </style>
+    <link rel="preload" href="/node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/src/bootstrap.css" />
   </head>
   <body>
     <main class="wizard">
-      <header class="brand">
-        <img class="brand-mark" src="/icon-192.png" alt="" />
-        <h1 id="headline">Welcome to Hasht</h1>
-        <p id="tagline" class="tagline">Choose how you want to connect.</p>
-      </header>
+      <div class="wizard-inner">
+        <header class="brand">
+          <!-- 3× the 56px mark, from icon-192.png. The PNG is for Android
+               WebViews before 85, which can't decode AVIF. -->
+          <picture>
+            <source srcset="/brand-mark.avif" type="image/avif" />
+            <img class="brand-mark" src="/icon-192.png" alt="" width="56" height="56" draggable="false" />
+          </picture>
+          <p class="brand-name">Hasht</p>
+          <h1 id="headline">Welcome</h1>
+          <p id="tagline" class="tagline">Choose how you want to connect.</p>
+        </header>
 
-      <section id="servers-section" class="panel glass" hidden>
-        <div class="panel-head">
-          <h2>Your servers</h2>
-          <button
-            id="add-toggle"
-            class="icon-btn add-toggle"
-            type="button"
-            aria-label="Add a server"
-            aria-expanded="false"
-            aria-controls="add-section"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-          </button>
-        </div>
-        <ul id="servers" class="servers"></ul>
-      </section>
-
-      <section id="add-section" class="panel glass">
-        <h2 id="add-heading">Connect</h2>
-
-        <div class="card" id="card-hosted" data-choice="hosted">
-          <button class="card-head" type="button" aria-expanded="false">
-            <span class="card-title">Hasht Cloud <span class="badge">Hosted</span></span>
-            <span class="card-sub">Sign in at chat.hasht.net. Nothing to run yourself.</span>
-          </button>
-          <div class="card-body">
-            <button id="hosted-connect" class="primary" type="button">Continue</button>
+        <section id="servers-section" class="panel glass" aria-labelledby="servers-heading" hidden>
+          <div class="panel-head">
+            <h2 id="servers-heading">Your servers</h2>
+            <button
+              id="add-toggle"
+              class="icon-btn add-toggle"
+              type="button"
+              aria-label="Add a server"
+              aria-expanded="false"
+              aria-controls="add-section"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
           </div>
-        </div>
+          <ul id="servers" class="servers"></ul>
+        </section>
 
-        <div class="card" id="card-selfhosted" data-choice="selfhosted">
-          <button class="card-head" type="button" aria-expanded="false">
-            <span class="card-title">Self-hosted</span>
-            <span class="card-sub">Connect to an instance you or your team runs.</span>
-          </button>
-          <div class="card-body">
-            <form id="selfhosted-form" novalidate>
-              <input
-                id="url"
-                type="url"
-                inputmode="url"
-                autocapitalize="none"
-                autocorrect="off"
-                spellcheck="false"
-                placeholder="chat.example.com"
-                aria-label="Server address"
-                required
-              />
-              <input id="name" type="text" placeholder="Name (optional)" aria-label="Name" autocapitalize="words" />
-              <button id="selfhosted-connect" class="primary" type="submit">Connect</button>
-            </form>
+        <section id="add-section" class="panel glass" aria-labelledby="add-heading">
+          <h2 id="add-heading">Connect</h2>
+
+          <div class="card" id="card-hosted" data-choice="hosted">
+            <button class="card-head" type="button" aria-expanded="false" aria-controls="hosted-body">
+              <span class="card-title">Hasht Cloud</span>
+              <span class="card-sub">Sign in at chat.hasht.net. Nothing to run yourself.</span>
+            </button>
+            <div class="card-body" id="hosted-body">
+              <p id="hosted-error" class="alert" role="alert" hidden></p>
+              <button id="hosted-connect" class="primary" type="button">Continue</button>
+            </div>
           </div>
-        </div>
-      </section>
 
-      <p id="error" class="error" role="alert"></p>
-      <button id="retry" class="primary" type="button" hidden>Try again</button>
+          <div class="card" id="card-selfhosted" data-choice="selfhosted">
+            <button class="card-head" type="button" aria-expanded="false" aria-controls="selfhosted-body">
+              <span class="card-title">Self-hosted</span>
+              <span class="card-sub">Connect to a server you or your team runs.</span>
+            </button>
+            <div class="card-body" id="selfhosted-body">
+              <form id="selfhosted-form" novalidate>
+                <p id="selfhosted-error" class="alert" role="alert" hidden></p>
+                <div class="field">
+                  <input
+                    id="url"
+                    class="field-control"
+                    name="server"
+                    type="url"
+                    inputmode="url"
+                    autocapitalize="none"
+                    autocorrect="off"
+                    autocomplete="off"
+                    spellcheck="false"
+                    enterkeyhint="go"
+                    placeholder="chat.example.com"
+                    aria-describedby="selfhosted-error"
+                    required
+                  />
+                  <label class="field-label" for="url">Server address</label>
+                </div>
+                <div class="field">
+                  <input
+                    id="name"
+                    class="field-control"
+                    name="name"
+                    type="text"
+                    autocapitalize="words"
+                    autocomplete="off"
+                    enterkeyhint="go"
+                    maxlength="64"
+                    placeholder=" "
+                  />
+                  <label class="field-label" for="name">Name <span class="optional">(optional)</span></label>
+                </div>
+                <button id="selfhosted-connect" class="primary" type="submit">Connect</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <p id="status" class="sr-only" role="status"></p>
+        <div id="load-error" hidden>
+          <p id="error" class="alert" role="alert"></p>
+          <button id="retry" class="primary" type="button">Try again</button>
+        </div>
+      </div>
     </main>
     <script type="module" src="/src/bootstrap.ts"></script>
   </body>

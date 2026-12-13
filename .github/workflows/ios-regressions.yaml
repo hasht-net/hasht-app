@@ -28,3 +28,7 @@ jobs:
         run: scripts/test-attachments-ios.sh
       - name: Plugin call gate
         run: scripts/test-plugin-gate-ios.sh
+      - name: Server probe redirects
+        run: scripts/test-probe-ios.sh
+      - name: Mount readiness and load recovery
+        run: scripts/test-load-recovery-ios.sh

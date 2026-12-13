@@ -7,7 +7,9 @@ user-configured instance.
 
 - `index.html`, `src/bootstrap.ts`, `src/bootstrap.css` — the instance picker.
   Its colors, radii and font (Manrope, bundled) are copied from hasht-chat's
-  `frontend/src/style.css` and sign-in screen; keep them in step.
+  `frontend/src/style.css` and sign-in screen; keep them in step. Its hand-off
+  splash copies `frontend/src/splash.css`, the options sheet copies
+  `.action-sheet`, and `src/avatar.ts` mirrors `frontend/src/avatarColor.ts`.
   The main chat UI comes from that instance. The iOS Share Extension ships
   a native destination picker.
 - `src/plugins/serverConfig.ts`, `src/plugins/nativeAuth.ts` — TS interfaces
@@ -98,13 +100,15 @@ user-configured instance.
 ```sh
 npx tsc --noEmit
 npm run build
-node --test scripts/account-session.test.mjs
+node --test scripts/account-session.test.mjs scripts/normalize.test.mjs
 scripts/test-webpush-ios.sh
 scripts/test-share-ios.sh
 scripts/test-deeplinks-ios.sh
 scripts/test-signup-prefill-ios.sh
 scripts/test-attachments-ios.sh
 scripts/test-plugin-gate-ios.sh
+scripts/test-probe-ios.sh
+scripts/test-load-recovery-ios.sh
 cd android && ./gradlew :app:compileDebugJavaWithJavac :app:testDebugUnitTest
 cd ios/App && xcodebuild -scheme App -destination 'generic/platform=iOS' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO build

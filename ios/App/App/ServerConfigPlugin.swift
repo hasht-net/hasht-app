@@ -56,6 +56,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     private static let activeKey = "net.hasht.app.activeServerId"
     private static let themeKey = "net.hasht.app.theme"
     private var cleanups: [UUID: AccountRemoval] = [:]
+    let themeCallers = ThemeCallers()
 
     // Read per navigation response, from the bridge queue and main alike, so
     // both are cached and every write goes through `store`. Recursive: a
@@ -213,14 +214,24 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         var request = URLRequest(url: health)
         request.timeoutInterval = 8
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        // Alongside the health check, not after it: one after the other cost a
+        // second connection's latency, and a stalled name its full timeout.
+        let name = ProbeName(wanted: call.getBool("wantName") ?? true)
+        if name.wanted { fetchName(base: base, timeout: ProbeName.budget) { name.finish($0) } }
+
+        Self.probeSession.dataTask(with: request) { data, response, error in
             if let error = error {
                 call.reject("Couldn't reach that server: \(error.localizedDescription)")
                 return
             }
-            guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                call.reject("That server returned \(code).")
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
+            if (300..<400).contains(status) {
+                call.reject(ProbeRedirect.message(status: status, location: http?.value(forHTTPHeaderField: "Location"), from: health))
+                return
+            }
+            guard status == 200 else {
+                call.reject("That server returned \(status).")
                 return
             }
             guard let data = data,
@@ -230,21 +241,28 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("That address doesn't look like a Hasht server.")
                 return
             }
-            self?.fetchName(base: base) { name in
-                call.resolve(["name": name ?? base.host ?? "Hasht"])
+            // Off the session's delegate queue, which the wait would block.
+            DispatchQueue.global(qos: .userInitiated).async {
+                call.resolve(["name": name.wait() ?? base.host ?? "Hasht"])
             }
         }.resume()
     }
 
+    /// Redirects are reported, never followed: an origin that only redirects
+    /// would pass, be saved, and then load another host that the bridge gate
+    /// (rightly) refuses.
+    private static let probeSession = URLSession(
+        configuration: .default, delegate: ProbeRedirectRefusal(), delegateQueue: nil)
+
     /// Best-effort: a reachable instance with an unreadable name is still fine
     /// to connect to, so this never fails the probe.
-    func fetchName(base: URL, completion: @escaping (String?) -> Void) {
+    func fetchName(base: URL, timeout: TimeInterval = 8, completion: @escaping (String?) -> Void) {
         guard let settings = URL(string: "/api/instance-settings", relativeTo: base) else {
             completion(nil)
             return
         }
         var request = URLRequest(url: settings)
-        request.timeoutInterval = 8
+        request.timeoutInterval = timeout
         URLSession.shared.dataTask(with: request) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -453,7 +471,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let name = call.getString("name")?.trimmingCharacters(in: .whitespaces)
         let entry = append(url: raw, name: name?.isEmpty == false ? name! : host)
-        activate(entry.id)
+        activate(entry.id, fromPicker: true)
         call.resolve(["server": ["id": entry.id, "url": entry.url, "name": entry.name]])
     }
 
@@ -478,11 +496,15 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         }?.id
     }
 
+    /// Read once: it's in the signed bundle, and every server load reinstalls it.
+    private static let accountSessionScript: String? = Bundle.main
+        .url(forResource: "account-session", withExtension: "js", subdirectory: "public/native")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+
     func installAccountSession(in webView: WKWebView) {
         guard let removedAccounts else { return }
         guard let entry = servers.first(where: { $0.id == activeId }), let url = URL(string: entry.url),
-              let asset = Bundle.main.url(forResource: "account-session", withExtension: "js", subdirectory: "public/native"),
-              let script = try? String(contentsOf: asset, encoding: .utf8),
+              let script = Self.accountSessionScript,
               let config = try? JSONSerialization.data(withJSONObject: [
                 "origin": Self.originKey(url), "id": entry.id,
                 "key": entry.legacySession == true ? "chat_auth" : "hasht.account.\(entry.id).auth",
@@ -522,11 +544,11 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Makes `id` active and loads it — at `url` if given, e.g. the message a
     /// tapped notification is about.
-    func activate(_ id: String, loading url: String? = nil) {
+    func activate(_ id: String, loading url: String? = nil, fromPicker: Bool = false) {
         attachmentGeneration.invalidate()
         guard let entry = servers.first(where: { $0.id == id }) else { return }
         activeId = id
-        load(url ?? entry.url)
+        load(url ?? entry.url, fromPicker: fromPicker)
     }
 
     static func originKey(_ url: URL) -> String {
@@ -548,7 +570,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         activeId = id
-        load(entry.url)
+        load(entry.url, fromPicker: true)
         call.resolve()
     }
 
@@ -617,12 +639,16 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func setTheme(_ call: CAPPluginCall) {
         let dark = call.getString("theme") == "dark"
         let hex = call.getString("color").flatMap { UIColor(hex: $0) != nil ? $0 : nil }
+        // From the calling frame, not webView.url: the picker's splash colour
+        // is sent as connect starts loading the server, when the URL may
+        // already name it. Unknown callers count as the picker.
+        let fromPicker = themeCallers.take(call.callbackId) ?? true
         DispatchQueue.main.async { [weak self] in
             guard let self, let controller = self.bridge?.viewController as? MainViewController else { return }
             controller.applyTheme(Self.theme(dark: dark, hex: hex))
             // Replayed at launch so a cold start into this server doesn't
             // open in the wrong colors. The picker reports its own every time.
-            if let page = self.webView?.url, !self.isPicker(page), let id = self.activeId {
+            if !fromPicker, let id = self.activeId {
                 var saved: [String: Any] = ["id": id, "dark": dark]
                 if let hex { saved["color"] = hex }
                 UserDefaults.standard.set(saved, forKey: Self.themeKey)
@@ -814,13 +840,39 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func load(_ raw: String) {
+    /// `fromPicker`: the picker shows its copy of the instance's splash until
+    /// the page replaces it, so the native slow-load spinner would only cover it.
+    private func load(_ raw: String, fromPicker: Bool = false) {
         ShareSession.save(nil)
-        DispatchQueue.main.async { [weak self] in
-            guard let url = URL(string: raw), let webView = self?.bridge?.webView else { return }
-            self?.installAccountSession(in: webView)
-            webView.load(URLRequest(url: url))
+        guard let url = URL(string: raw) else { return }
+        if Thread.isMainThread && launching {
+            launchLoad = (url, fromPicker)
+            return
         }
+        DispatchQueue.main.async { [weak self] in self?.start(url, fromPicker: fromPicker) }
+    }
+
+    /// Loads asked for while the bridge is being built (the saved server, a
+    /// launch shortcut or notification; the last one wins, as it did when each
+    /// was queued). Capacitor's own first load, the picker, comes after that.
+    private var launching = true
+    private var launchLoad: (url: URL, fromPicker: Bool)?
+
+    /// From MainViewController.viewDidLoad, straight after Capacitor starts
+    /// the picker: replacing it in the same turn, rather than a main-queue hop
+    /// later, gets the server's request out before the first layout pass.
+    func startLaunchLoad() {
+        launching = false
+        guard let pending = launchLoad else { return }
+        launchLoad = nil
+        start(pending.url, fromPicker: pending.fromPicker)
+    }
+
+    private func start(_ url: URL, fromPicker: Bool) {
+        guard let webView = bridge?.webView else { return }
+        installAccountSession(in: webView)
+        if fromPicker { (bridge?.viewController as? MainViewController)?.quietNextLoad() }
+        webView.load(URLRequest(url: url))
     }
 }
 
@@ -914,6 +966,11 @@ final class PluginCallGate: NSObject, WKScriptMessageHandler {
             }
             return
         }
+        if type == "message", pluginId == "ServerConfig", method == "setTheme",
+           let callbackId = body["callbackId"] as? String {
+            let fromPicker = frame.isMainFrame && pickerOrigins.contains(Self.originKey(frame.securityOrigin))
+            (bridge?.plugin(withName: "ServerConfig") as? ServerConfigPlugin)?.themeCallers.note(callbackId, fromPicker: fromPicker)
+        }
         capacitor.userContentController(controller, didReceive: message)
     }
 
@@ -953,6 +1010,66 @@ enum PluginCallPolicy {
             return .pickerOnly
         }
         return .allow
+    }
+}
+
+/// The probe's error for a 3xx, kept free of URLSession for a host-side test.
+/// Copy matches Android's `ServerConfigPlugin.probeRedirectMessage`.
+enum ProbeRedirect {
+    static func message(status: Int, location: String?, from request: URL) -> String {
+        guard let location = location?.trimmingCharacters(in: .whitespaces), !location.isEmpty,
+              let target = URL(string: location, relativeTo: request)?.absoluteURL,
+              let origin = displayOrigin(target)
+        else { return "That server returned \(status)." }
+        // Same origin: something other than the health endpoint answered.
+        guard origin != displayOrigin(request) else { return "That address doesn't look like a Hasht server." }
+        return "That address redirects to \(origin) — use that address instead."
+    }
+
+    /// scheme://host[:port] the way the picker would save it.
+    static func displayOrigin(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              var host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        if host.hasSuffix(".") { host.removeLast() }
+        if host.contains(":") && !host.hasPrefix("[") { host = "[\(host)]" }
+        guard !host.isEmpty else { return nil }
+        let port = url.port.flatMap { (scheme == "https" && $0 == 443) || (scheme == "http" && $0 == 80) ? nil : $0 }
+        return "\(scheme)://\(host)\(port.map { ":\($0)" } ?? "")"
+    }
+}
+
+/// The probe's best-effort name, fetched alongside the health check. Kept
+/// free of URLSession for a host-side test; Android's `ProbeName` matches.
+final class ProbeName {
+    /// From the probe's start: a slow name never holds up a healthy server longer.
+    static let budget: TimeInterval = 3
+
+    let wanted: Bool
+    private let deadline: DispatchTime
+    private let group = DispatchGroup()
+    private let lock = NSLock()
+    private var value: String?
+    private var done = false
+
+    init(wanted: Bool, start: DispatchTime = .now()) {
+        self.wanted = wanted
+        deadline = start + Self.budget
+        if wanted { group.enter() }
+    }
+
+    func finish(_ name: String?) {
+        lock.lock(); defer { lock.unlock() }
+        guard wanted, !done else { return }
+        done = true
+        value = name
+        group.leave()
+    }
+
+    /// Blocks until the name arrives or the budget runs out.
+    func wait() -> String? {
+        _ = group.wait(timeout: deadline)
+        lock.lock(); defer { lock.unlock() }
+        return value
     }
 }
 
@@ -1015,6 +1132,33 @@ private final class AccountRemoval: NSObject, WKScriptMessageHandler, WKNavigati
         view.configuration.userContentController.removeScriptMessageHandler(forName: "removedAccount")
         self.view = nil
         done()
+    }
+}
+
+/// Hands the 3xx itself to the probe's completion handler.
+private final class ProbeRedirectRefusal: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// Which `setTheme` calls the bridge gate saw come from the picker, by
+/// callback id. Written on main by the gate, read on the plugin queue.
+final class ThemeCallers {
+    private let lock = NSLock()
+    private var callers: [String: Bool] = [:]
+
+    func note(_ callbackId: String, fromPicker: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        // Bounded: an id the plugin never takes must not pile up.
+        if callers.count > 32 { callers.removeAll() }
+        callers[callbackId] = fromPicker
+    }
+
+    func take(_ callbackId: String) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        return callers.removeValue(forKey: callbackId)
     }
 }
 

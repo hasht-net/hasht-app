@@ -25,8 +25,12 @@ export interface ServerConfigPlugin {
    * Runs natively: the wizard is served from `capacitor://localhost`, so a
    * `fetch` from it is cross-origin and no instance will have that scheme in
    * its `CORS_ALLOWED_ORIGINS`. Native HTTP has no such restriction.
+   *
+   * `wantName: false` skips the instance-settings request when the caller
+   * already has a name; `name` is then the host. The name is best-effort and
+   * waits at most 3 s, alongside the health check.
    */
-  probe(options: { url: string }): Promise<{ name: string }>;
+  probe(options: { url: string; wantName?: boolean }): Promise<{ name: string }>;
   /** `defaultId`: where a link goes when several entries share its origin. */
   list(): Promise<{ servers: ServerEntry[]; activeId: string | null; defaultId: string | null }>;
   /** Sets or clears (`id: null`) the default entry for links. Cleared on `remove`. */

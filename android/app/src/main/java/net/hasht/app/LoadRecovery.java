@@ -22,8 +22,31 @@ final class LoadRecovery {
     private int generation;
     private boolean pending;
     private boolean failed;
+    /** Static: connect and add recreate the activity, and with it this object. */
+    private static volatile boolean quietNext;
+    /**
+     * For this activity's hand-off load, which onCreate and onPageStarted both
+     * report; cleared once it settles, so a Retry shows the panel again.
+     */
+    private boolean quiet;
+    /** The instance this activity was built for, or null on the picker; recreate() changes it. */
+    private final String instanceOrigin;
+    /** finished() ran for the current load and the poll is waiting for #app. */
+    private boolean awaitingMount;
 
-    LoadRecovery(MainActivity activity, WebView webView) {
+    /**
+     * The next load leaves the picker, handing off in the splash colour
+     * (ServerConfigPlugin.beginHandOff): no "Connecting…" panel over it. The
+     * timeout and errors still apply. As iOS MainViewController.quietNextLoad.
+     */
+    static void quietNextStart() {
+        quietNext = true;
+    }
+
+    LoadRecovery(MainActivity activity, WebView webView, String instanceOrigin) {
+        quiet = quietNext;
+        quietNext = false;
+        this.instanceOrigin = instanceOrigin;
         this.activity = activity;
         this.webView = webView;
         panel = new LinearLayout(activity);
@@ -67,9 +90,10 @@ final class LoadRecovery {
         url = target;
         pending = true;
         failed = false;
+        awaitingMount = false;
         int attempt = ++generation;
         panel.setVisibility(View.GONE);
-        handler.postDelayed(() -> {
+        if (!quiet) handler.postDelayed(() -> {
             if (attempt != generation || !pending) return;
             message.setText(activity.getString(R.string.recovery_connecting, android.net.Uri.parse(url).getHost()));
             retry.setVisibility(View.GONE);
@@ -96,7 +120,7 @@ final class LoadRecovery {
     }
 
     private boolean remote(String target) {
-        return ServerConfigPlugin.activeServer(activity) != null
+        return instanceOrigin != null
             && (target.startsWith("https://") || target.startsWith("http://"));
     }
 
@@ -109,6 +133,8 @@ final class LoadRecovery {
         }
         pending = false;
         failed = true;
+        quiet = false;
+        awaitingMount = false;
         ++generation;
         webView.stopLoading();
         message.setText(activity.getString(R.string.recovery_failed, android.net.Uri.parse(url).getHost(), reason));
@@ -124,10 +150,15 @@ final class LoadRecovery {
     }
 
     private void checkReady(int attempt) {
+        checkReady(attempt, true);
+    }
+
+    /** `poll`: check again in 250 ms if not ready; the mount signal's one-off check doesn't. */
+    private void checkReady(int attempt, boolean poll) {
         if (attempt != generation || !pending) return;
-        org.json.JSONObject server = ServerConfigPlugin.activeServer(activity);
-        boolean instancePage = server != null && ServerConfigPlugin.originKey(android.net.Uri.parse(url)).equals(
-            ServerConfigPlugin.originKey(android.net.Uri.parse(server.optString("url"))));
+        boolean instancePage = instanceOrigin != null
+            && ServerConfigPlugin.originKey(android.net.Uri.parse(url)).equals(instanceOrigin);
+        if (poll) awaitingMount = instancePage;
         // An SSO redirect is a real document but does not mount Hasht's Vue root.
         String readiness = instancePage
             ? "!!(document.getElementById('app') && document.getElementById('app').childElementCount)"
@@ -138,10 +169,21 @@ final class LoadRecovery {
                 if ("true".equals(ready) && current != null && ServerConfigPlugin.originKey(android.net.Uri.parse(url)).equals(
                     ServerConfigPlugin.originKey(android.net.Uri.parse(current)))) {
                     pending = false;
+                    quiet = false;
+                    awaitingMount = false;
                     panel.setVisibility(View.GONE);
                     ++generation;
-                } else handler.postDelayed(() -> checkReady(attempt), 250);
+                } else if (poll) handler.postDelayed(() -> checkReady(attempt), 250);
             });
+    }
+
+    /**
+     * The instance's #app just mounted (MainActivity's document-start signal).
+     * Checks now rather than at the next poll, which stays as the fallback. A
+     * check, not trust: a message can arrive from the document being replaced.
+     */
+    void appMounted() {
+        if (awaitingMount) checkReady(generation, false);
     }
 
     /** After repeated renderer crashes: offer Retry and the picker instead of loading again. */
@@ -172,6 +214,7 @@ final class LoadRecovery {
     }
 
     void destroy() {
+        awaitingMount = false;
         ++generation;
         handler.removeCallbacksAndMessages(null);
     }

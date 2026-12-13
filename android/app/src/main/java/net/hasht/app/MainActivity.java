@@ -9,13 +9,80 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private LoadRecovery loadRecovery;
     private final android.os.Handler backHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    /**
+     * The active entry this activity is built for, read once in onCreate:
+     * switching servers recreates the activity, so it can't change under it.
+     */
+    private org.json.JSONObject launchEntry;
+    private String launchOrigin;
+    /** Whether the tap-highlight style runs at document start; else HashtWebViewClient adds it. */
+    private boolean tapStyleAtStart;
+
+    org.json.JSONObject launchEntry() {
+        return launchEntry;
+    }
+
     @Override
     protected void load() {
         android.webkit.WebView webView = findViewById(com.getcapacitor.android.R.id.webview);
-        org.json.JSONObject entry = ServerConfigPlugin.activeServer(this);
-        if (entry != null) exposeAccount(webView, new AccountContext(this, entry));
+        if (launchEntry != null) exposeAccount(webView, new AccountContext(this, launchEntry));
+        tapStyleAtStart = addDocumentStartScript(webView, NO_TAP_HIGHLIGHT, "*");
+        if (launchOrigin != null) signalAppReady(webView, launchOrigin);
         super.load();
     }
+
+    /** False where this WebView has no document-start scripts, or rejects the origin rule. */
+    private static boolean addDocumentStartScript(android.webkit.WebView webView, String script, String origin) {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) return false;
+        try {
+            androidx.webkit.WebViewCompat.addDocumentStartJavaScript(webView, script, java.util.Collections.singleton(origin));
+            return true;
+        } catch (IllegalArgumentException invalidOrigin) {
+            return false;
+        }
+    }
+
+    /**
+     * The frontend is remote, so its stylesheet can't be changed from here.
+     * Without this Chromium paints a hard blue rectangle over whatever is
+     * tapped, which reads as a web page rather than an app. At document start
+     * it applies before first paint, once per page; the HTML parser may not
+     * have made the root element yet.
+     */
+    static final String NO_TAP_HIGHLIGHT =
+        "(function(){if(document.getElementById('hasht-no-tap-highlight'))return;"
+            + "var s=document.createElement('style');s.id='hasht-no-tap-highlight';"
+            + "s.textContent='*{-webkit-tap-highlight-color:transparent}';"
+            + "var add=function(){(document.head||document.documentElement).appendChild(s);};"
+            + "if(document.documentElement)add();"
+            + "else new MutationObserver(function(r,o){if(document.documentElement){o.disconnect();add();}})"
+            + ".observe(document,{childList:true});})();";
+
+    /**
+     * Tells LoadRecovery the moment the instance's #app mounts, so it needn't
+     * wait for its next poll (still the fallback, as on WebViews without these
+     * features). Scoped to the instance's origin; main frame only.
+     */
+    private void signalAppReady(android.webkit.WebView webView, String origin) {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        try {
+            androidx.webkit.WebViewCompat.addWebMessageListener(webView, "hashtAppReady", java.util.Collections.singleton(origin),
+                (view, message, sourceOrigin, isMainFrame, reply) -> {
+                    if (isMainFrame && loadRecovery != null) loadRecovery.appMounted();
+                });
+        } catch (IllegalArgumentException invalidOrigin) {
+            return;
+        }
+        addDocumentStartScript(webView, APP_READY, origin);
+    }
+
+    private static final String APP_READY =
+        "(function(){if(window!==window.top||typeof hashtAppReady==='undefined')return;"
+            + "var mounted=function(){var a=document.getElementById('app');return !!(a&&a.childElementCount);};"
+            + "var post=function(){try{hashtAppReady.postMessage('mounted');}catch(_){}};"
+            + "if(mounted())return post();"
+            + "var o=new MutationObserver(function(){if(!mounted())return;o.disconnect();post();});"
+            + "o.observe(document,{childList:true,subtree:true});})();";
 
     /**
      * For native/account-session.js, and only on the instance's origin: a
@@ -111,7 +178,11 @@ public class MainActivity extends BridgeActivity {
         NativePushPlugin.prepareLaunch(this);
         ShareTargetPlugin.prepareLaunch(this, getIntent(), savedInstanceState != null);
         AppShortcutsPlugin.prepareLaunch(this);
-        config = ServerConfigPlugin.runtimeConfig(this);
+        // After the prepareLaunch calls, which may switch the active entry.
+        launchEntry = ServerConfigPlugin.activeServer(this);
+        launchOrigin = launchEntry == null ? null
+            : ServerConfigPlugin.originKey(android.net.Uri.parse(launchEntry.optString("url")));
+        config = ServerConfigPlugin.runtimeConfig(this, launchEntry);
         registerPlugin(ServerConfigPlugin.class);
         registerPlugin(CallSessionPlugin.class);
         registerPlugin(ScreenSharePlugin.class);
@@ -127,8 +198,8 @@ public class MainActivity extends BridgeActivity {
         }
         super.onCreate(savedInstanceState);
         ServerConfigPlugin.applySavedTheme(this, getBridge().getWebView(), getBridge().getConfig().getServerUrl() != null);
-        loadRecovery = new LoadRecovery(this, getBridge().getWebView());
-        getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery));
+        loadRecovery = new LoadRecovery(this, getBridge().getWebView(), launchOrigin);
+        getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery, !tapStyleAtStart));
         if (HashtWebViewClient.holdAfterCrash) {
             HashtWebViewClient.holdAfterCrash = false;
             // Still in this task, before the bridge's first load can commit.
