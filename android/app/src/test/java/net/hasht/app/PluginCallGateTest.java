@@ -22,4 +22,18 @@ public class PluginCallGateTest {
             assertFalse(PluginCallGate.allows(instance, "App", "getLaunchUrl"));
         }
     }
+
+    @Test public void serverManagementCallsRequirePicker() {
+        for (String method : new String[] { "list", "add", "remove", "rename", "setDefault", "connect", "probe" }) {
+            assertFalse(method, PluginCallGate.allows(true, "ServerConfig", method));
+            assertTrue(method, PluginCallGate.allows(false, "ServerConfig", method));
+        }
+    }
+
+    @Test public void retainsInstanceServerConfigCalls() {
+        for (String method : new String[] { "setAccount", "signOut", "openAttachment", "saveAttachment",
+                "openSecurityManagement", "openSecuritySettings", "setTheme", "reset", "getLinkMode", "setLinkMode" }) {
+            assertTrue(method, PluginCallGate.allows(true, "ServerConfig", method));
+        }
+    }
 }

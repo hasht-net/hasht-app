@@ -14,12 +14,15 @@ final class PluginCallGate {
     private static final Set<String> INSTANCE_PLUGINS = new HashSet<>(Arrays.asList(
         "ServerConfig", "NativeAuth", "NativePush", "AppShortcuts",
         "CallSession", "ScreenShare", "ShareTarget", "NativeSpeech", "ScreenAwake"));
+    private static final Set<String> PICKER_ONLY = new HashSet<>(Arrays.asList(
+        "list", "add", "remove", "rename", "setDefault", "connect", "probe"));
 
     private PluginCallGate() {}
 
     static boolean allows(boolean instance, String plugin, String method) {
         if (plugin == null || method == null || BLOCKED.contains(plugin)) return false;
         if ("App".equals(plugin)) return "getInfo".equals(method);
+        if (instance && "ServerConfig".equals(plugin) && PICKER_ONLY.contains(method)) return false;
         return !instance || INSTANCE_PLUGINS.contains(plugin);
     }
 
