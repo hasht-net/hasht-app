@@ -172,6 +172,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
+        getSharedPreferences(com.getcapacitor.plugin.WebView.WEBVIEW_PREFS_NAME, MODE_PRIVATE)
+            .edit().remove(com.getcapacitor.plugin.WebView.CAP_SERVER_PATH).apply();
         // Before super: BridgeActivity builds the bridge from `config` during
         // onCreate, and the active server has to be in it by then for Capacitor
         // to treat that origin as the app and inject the bridge into it.
@@ -197,9 +199,12 @@ public class MainActivity extends BridgeActivity {
             androidx.core.splashscreen.SplashScreen.installSplashScreen(this);
         }
         super.onCreate(savedInstanceState);
+        PluginCallGate.install(getBridge(), launchOrigin);
+        HashtWebChromeClient chrome = new HashtWebChromeClient(getBridge(), launchOrigin);
+        getBridge().getWebView().setWebChromeClient(chrome);
         ServerConfigPlugin.applySavedTheme(this, getBridge().getWebView(), getBridge().getConfig().getServerUrl() != null);
         loadRecovery = new LoadRecovery(this, getBridge().getWebView(), launchOrigin);
-        getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery, !tapStyleAtStart));
+        getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery, !tapStyleAtStart, chrome));
         if (HashtWebViewClient.holdAfterCrash) {
             HashtWebViewClient.holdAfterCrash = false;
             // Still in this task, before the bridge's first load can commit.

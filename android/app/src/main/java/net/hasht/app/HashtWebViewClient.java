@@ -21,15 +21,19 @@ class HashtWebViewClient extends BridgeWebViewClient {
     /** Only where MainActivity couldn't add the style as a document-start script. */
     private final boolean injectTapStyle;
 
-    HashtWebViewClient(Bridge bridge, LoadRecovery recovery, boolean injectTapStyle) {
+    private final HashtWebChromeClient chrome;
+
+    HashtWebViewClient(Bridge bridge, LoadRecovery recovery, boolean injectTapStyle, HashtWebChromeClient chrome) {
         super(bridge);
         this.bridge = bridge;
         this.recovery = recovery;
         this.injectTapStyle = injectTapStyle;
+        this.chrome = chrome;
     }
 
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+        chrome.pageStarted(url);
         super.onPageStarted(view, url, favicon);
         recovery.started(url);
     }
@@ -110,6 +114,7 @@ class HashtWebViewClient extends BridgeWebViewClient {
     @Override
     public void onPageCommitVisible(WebView view, String url) {
         super.onPageCommitVisible(view, url);
+        chrome.pageCommitted(url);
         if (injectTapStyle) view.evaluateJavascript(MainActivity.NO_TAP_HIGHLIGHT, null);
     }
 

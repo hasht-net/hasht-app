@@ -35,6 +35,7 @@ final class PushNotifications {
     private PushNotifications() {}
 
     static final String CHANNEL_ID = "messages";
+    static final String ACTION_TAP = "net.hasht.app.push.TAP";
     static final String EXTRA_ORIGIN = "net.hasht.app.push.origin";
     static final String EXTRA_URL = "net.hasht.app.push.url";
     private static final String EXTRA_IDS = "net.hasht.app.push.ids";
@@ -223,8 +224,8 @@ final class PushNotifications {
         if (onScreen(context, message.origin)) return;
 
         ensureChannel(context);
-        Intent tap = new Intent(context, MainActivity.class)
-            .setAction(Intent.ACTION_VIEW)
+        Intent tap = new Intent(context, ShortcutActivity.class)
+            .setAction(ACTION_TAP)
             .putExtra(EXTRA_ORIGIN, message.origin)
             .putExtra(EXTRA_URL, message.url)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);

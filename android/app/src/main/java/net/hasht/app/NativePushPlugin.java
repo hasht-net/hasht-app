@@ -281,14 +281,11 @@ public class NativePushPlugin extends Plugin {
 
     /** Consumes a notification tap from the intent; null if there's none to act on. */
     private static Tap readTap(Context context, Intent intent) {
-        if (intent == null) return null;
-        String origin = intent.getStringExtra(PushNotifications.EXTRA_ORIGIN);
-        String url = intent.getStringExtra(PushNotifications.EXTRA_URL);
+        Intent payload = ShortcutActivity.take(intent, PushNotifications.ACTION_TAP);
+        if (payload == null) return null;
+        String origin = payload.getStringExtra(PushNotifications.EXTRA_ORIGIN);
+        String url = payload.getStringExtra(PushNotifications.EXTRA_URL);
         if (origin == null || url == null) return null;
-        // Consumed: a recreate re-reads the intent and must not tap again.
-        intent.removeExtra(PushNotifications.EXTRA_ORIGIN);
-        intent.removeExtra(PushNotifications.EXTRA_URL);
-
         if (origin.equals(activeAccountKey(context))) return new Tap(null, url);
         String id = ServerConfigPlugin.serverIdForPushKey(context, origin);
         if (id == null) return null; // The server was removed since.

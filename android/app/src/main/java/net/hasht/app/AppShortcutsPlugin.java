@@ -140,12 +140,11 @@ public class AppShortcutsPlugin extends Plugin {
 
     /** Consumes a shortcut from the intent; null if it isn't one, or its entry is gone. */
     private static Shortcut take(Context context, Intent intent) {
-        if (intent == null || !ACTION.equals(intent.getAction())) return null;
-        String entry = intent.getStringExtra(EXTRA_ENTRY);
-        String conversation = intent.getStringExtra(EXTRA_CONVERSATION);
-        // Consumed: a recreate re-reads the intent and must not act again.
-        intent.setAction(null);
-        boolean snooze = intent.getBooleanExtra(EXTRA_SNOOZE, false);
+        Intent payload = ShortcutActivity.take(intent, ACTION);
+        if (payload == null) return null;
+        String entry = payload.getStringExtra(EXTRA_ENTRY);
+        String conversation = payload.getStringExtra(EXTRA_CONVERSATION);
+        boolean snooze = payload.getBooleanExtra(EXTRA_SNOOZE, false);
         if (entry == null || (conversation == null && !snooze) || !hasServer(context, entry)) return null;
         return new Shortcut(entry, conversation, snooze);
     }

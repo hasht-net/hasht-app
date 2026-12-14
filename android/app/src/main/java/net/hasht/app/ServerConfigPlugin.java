@@ -426,8 +426,12 @@ public class ServerConfigPlugin extends Plugin {
             }
             return CapConfig.loadFromFile(context, dir.getAbsolutePath());
         } catch (Exception e) {
-            // Fall back to the wizard rather than refusing to start.
-            return null;
+            // Stay in the picker without restoring any privileged core plugins.
+            return new CapConfig.Builder(context)
+                .setPluginsConfiguration(new JSObject()
+                    .put("CapacitorCookies", new JSObject().put("disabled", true))
+                    .put("CapacitorHttp", new JSObject().put("disabled", true)))
+                .create();
         }
     }
 

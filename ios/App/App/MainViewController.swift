@@ -59,6 +59,7 @@ class MainViewController: CAPBridgeViewController {
     }
 
     override open func capacitorDidLoad() {
+        KeyValueStore.standard["serverBasePath"] = nil as String?
         // Before the saved server starts loading. Capacitor painted its static
         // `backgroundColor`; this follows the system, or that server's theme.
         applyTheme(ServerConfigPlugin.savedTheme())

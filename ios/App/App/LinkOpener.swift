@@ -42,8 +42,7 @@ enum LinkOpener {
 
 /// `window.open` and `target=_blank` reach the UI delegate rather than the
 /// navigation policy, where Capacitor always sends them to Safari. Everything
-/// else is forwarded to Capacitor's own delegate (permissions, file pickers,
-/// JS dialogs), so this only takes over new-window requests.
+/// else is forwarded to Capacitor's own delegate except media permissions.
 final class LinkUIDelegate: NSObject, WKUIDelegate {
     private let wrapped: WKUIDelegate
     private weak var viewController: UIViewController?
@@ -60,6 +59,24 @@ final class LinkUIDelegate: NSObject, WKUIDelegate {
 
     override func forwardingTarget(for selector: Selector!) -> Any? {
         wrapped.responds(to: selector) ? wrapped : super.forwardingTarget(for: selector)
+    }
+
+    func webView(
+        _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        guard frame.isMainFrame,
+              let activeURL = serverConfig?.activeServer.flatMap({ URL(string: $0.url) }),
+              let current = webView.url else { return decisionHandler(.deny) }
+        let active = ServerConfigPlugin.originKey(activeURL)
+        guard PluginCallGate.originKey(origin) == active,
+              PluginCallGate.originKey(frame.securityOrigin) == active,
+              ServerConfigPlugin.originKey(current) == active else { return decisionHandler(.deny) }
+        switch type {
+        case .camera, .microphone, .cameraAndMicrophone: decisionHandler(.grant)
+        @unknown default: decisionHandler(.deny)
+        }
     }
 
     func webView(
