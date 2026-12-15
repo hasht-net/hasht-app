@@ -30,6 +30,8 @@ const config: CapacitorConfig = {
     allowMixedContent: false,
   },
   plugins: {
+    CapacitorCookies: { disabled: true },
+    CapacitorHttp: { disabled: true },
     SystemBars: {
       // Both the picker and remote frontend use viewport-fit=cover. Apply it
       // before the first paint so activity recreation does not resize the view.

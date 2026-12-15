@@ -61,8 +61,8 @@
 
         </activity>
 
-        <!-- Launcher shortcuts land here and are forwarded into the running
-             task; see ShortcutActivity. Not exported: only our own shortcuts. -->
+        <!-- Internal notification taps and launcher shortcuts enter through
+             this private activity before being forwarded into the running task. -->
         <activity
             android:name=".ShortcutActivity"
             android:exported="false"

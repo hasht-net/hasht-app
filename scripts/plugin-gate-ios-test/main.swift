@@ -30,6 +30,13 @@ for method in PluginCallPolicy.pickerOnly {
 // Ordinary calls: picker or active instance, main frame only.
 expect(v("ServerConfig", "setTheme", origin: active), .allow, "instance setTheme")
 expect(v("NativePush", "register", origin: active), .allow, "instance push")
+expect(v("App", "getInfo", origin: active), .allow, "instance app version")
+for method in ["addListener", "getLaunchUrl", "exitApp"] {
+    expect(v("App", method, origin: active), .restricted, "instance App.\(method)")
+}
+for plugin in ["WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "Browser", "Keyboard"] {
+    expect(v(plugin, "get", origin: active), .restricted, "instance \(plugin)")
+}
 expect(v("Console", "log", origin: "capacitor://localhost"), .allow, "picker console")
 expect(v("NativeAuth", "signIn", main: false, origin: active), .wrongFrame, "same-origin iframe")
 expect(v("NativeAuth", "signIn", origin: "https://idp.example"), .wrongFrame, "SSO page")

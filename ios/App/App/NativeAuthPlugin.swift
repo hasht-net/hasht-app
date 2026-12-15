@@ -192,13 +192,12 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
                     completion(result)
                 }
             }
-            // The session, its alert and `self.session` all belong on main.
-            self.start(base: base) { started in DispatchQueue.main.async {
-                switch started {
-                case .failure(let failure):
-                    done(.failure(failure))
-                case .success(let handoff):
-                    let proceed = {
+            let proceed = {
+                self.start(base: base) { started in DispatchQueue.main.async {
+                    switch started {
+                    case .failure(let failure):
+                        done(.failure(failure))
+                    case .success(let handoff):
                         self.openBrowser(base: base, handoff: handoff, query: query, fragment: fragment) { code in
                             switch code {
                             case .failure(let failure):
@@ -208,12 +207,12 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
                             }
                         }
                     }
-                    guard confirmHost else { return proceed() }
-                    self.confirm(host: base.host ?? base.absoluteString) { go in
-                        go ? proceed() : done(.failure(.cancelled))
-                    }
-                }
-            } }
+                } }
+            }
+            guard confirmHost else { return proceed() }
+            self.confirm(host: base.host ?? base.absoluteString) { go in
+                go ? proceed() : done(.failure(.cancelled))
+            }
         }
     }
 

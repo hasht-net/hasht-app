@@ -960,6 +960,7 @@ final class PluginCallGate: NSObject, WKScriptMessageHandler {
                 let (reason, code) = switch verdict {
                 case .unknownPlugin: ("\(pluginId) is not available.", "UNIMPLEMENTED")
                 case .pickerOnly: ("Only the server picker can do that.", "FORBIDDEN")
+                case .restricted: ("This native capability is not available here.", "FORBIDDEN")
                 default: ("Only the active server's page can use the app.", "FORBIDDEN")
                 }
                 reject(message, pluginId: pluginId, method: method, callbackId: callbackId, reason: reason, code: code)
@@ -995,19 +996,28 @@ final class PluginCallGate: NSObject, WKScriptMessageHandler {
 /// The gate's decision, kept free of WebKit for a host-side test.
 enum PluginCallPolicy {
     static let pickerOnly: Set<String> = ["list", "add", "remove", "rename", "setDefault", "connect", "probe"]
+    private static let blocked: Set<String> = ["WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "Browser"]
+    private static let instancePlugins: Set<String> = [
+        "ServerConfig", "NativeAuth", "NativePush", "AppShortcuts", "CallCapture", "ScreenAwake"
+    ]
 
-    enum Verdict: Equatable { case allow, unknownPlugin, wrongFrame, pickerOnly }
+    enum Verdict: Equatable { case allow, unknownPlugin, wrongFrame, pickerOnly, restricted }
 
     static func verdict(type: String?, pluginId: String?, method: String?, isRegistered: (String) -> Bool,
                         mainFrame: Bool, origin: String, pickerOrigins: Set<String>, activeOrigin: String?) -> Verdict {
         let fromPicker = mainFrame && pickerOrigins.contains(origin)
         // Every frame: an unregistered name would be instantiated by class name.
         if type == "message" {
-            guard let pluginId, isRegistered(pluginId) else { return .unknownPlugin }
+            guard let pluginId else { return .unknownPlugin }
+            if blocked.contains(pluginId) || (pluginId == "App" && method != "getInfo") { return .restricted }
+            guard isRegistered(pluginId) else { return .unknownPlugin }
         }
         guard fromPicker || (mainFrame && activeOrigin != nil && origin == activeOrigin) else { return .wrongFrame }
         if type == "message", pluginId == "ServerConfig", let method, pickerOnly.contains(method), !fromPicker {
             return .pickerOnly
+        }
+        if type == "message", let pluginId, pluginId != "App", !fromPicker, !instancePlugins.contains(pluginId) {
+            return .restricted
         }
         return .allow
     }

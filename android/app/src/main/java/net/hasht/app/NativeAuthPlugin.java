@@ -389,6 +389,14 @@ public class NativeAuthPlugin extends Plugin {
     // --- The handoff
 
     private void run(String base, boolean confirmHost, Report setup, Outcome outcome) {
+        main.post(() -> prepare(base, confirmHost, setup, outcome));
+    }
+
+    private void prepare(String base, boolean confirmHost, Report setup, Outcome outcome) {
+        if (getActivity().isFinishing() || getActivity().isDestroyed()) {
+            outcome.cancelled();
+            return;
+        }
         // An Auth Tab gone with the old process may never report back; a new
         // sign-in the user starts wins over it.
         if (current != null && current.restored) {
@@ -402,6 +410,11 @@ public class NativeAuthPlugin extends Plugin {
         final Handoff handoff = new Handoff(base, outcome, confirmHost);
         setup.to(handoff);
         current = handoff;
+        if (confirmHost) confirm(handoff);
+        else start(handoff);
+    }
+
+    private void start(Handoff handoff) {
         new Thread(() -> {
             try {
                 handoff.verifier = hex(randomBytes(32));
@@ -409,7 +422,7 @@ public class NativeAuthPlugin extends Plugin {
                 body.put("challenge", hex(sha256(handoff.verifier)));
                 body.put("device_label", "Hasht on " + deviceName());
 
-                Response res = post(base + "/api/auth/native/start", body);
+                Response res = post(handoff.base + "/api/auth/native/start", body);
                 if (res.status == 404) {
                     finish(handoff, h -> h.outcome.failed(
                         "This server hasn't enabled app sign-in. Ask the admin to turn it on, or sign in with a password."));
@@ -423,8 +436,7 @@ public class NativeAuthPlugin extends Plugin {
                 }
                 handoff.requestId = json.getString("request_id");
                 main.post(() -> {
-                    if (handoff.confirmHost) confirm(handoff);
-                    else openBrowser(handoff);
+                    if (current == handoff && !getActivity().isFinishing() && !getActivity().isDestroyed()) openBrowser(handoff);
                 });
             } catch (Exception e) {
                 finish(handoff, h -> h.outcome.failed("Couldn't reach that server."));
@@ -440,7 +452,7 @@ public class NativeAuthPlugin extends Plugin {
             .setMessage("Your browser will open so you can sign in and approve.")
             .setNegativeButton("Cancel", (dialog, which) -> finish(handoff, h -> h.outcome.cancelled()))
             .setOnCancelListener(dialog -> finish(handoff, h -> h.outcome.cancelled()))
-            .setPositiveButton("Continue", (dialog, which) -> openBrowser(handoff))
+            .setPositiveButton("Continue", (dialog, which) -> start(handoff))
             .show();
     }
 
