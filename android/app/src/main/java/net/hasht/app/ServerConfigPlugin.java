@@ -40,7 +40,6 @@ import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -602,8 +601,7 @@ public class ServerConfigPlugin extends Plugin {
     private static String checkHealth(String health) {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(health).openConnection();
-            connection.setInstanceFollowRedirects(false);
+            connection = InstanceRequest.open(health, false);
             connection.setConnectTimeout(8000);
             connection.setReadTimeout(8000);
             int status = connection.getResponseCode();
@@ -659,7 +657,7 @@ public class ServerConfigPlugin extends Plugin {
     }
 
     private static String get(String url, int timeoutMs) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection connection = InstanceRequest.open(url, false);
         connection.setConnectTimeout(timeoutMs);
         connection.setReadTimeout(timeoutMs);
         try {
@@ -985,8 +983,7 @@ public class ServerConfigPlugin extends Plugin {
     private void revokeRemovedSession(String origin, String token) {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(origin + "/api/auth/logout").openConnection();
-            connection.setInstanceFollowRedirects(false);
+            connection = InstanceRequest.open(origin + "/api/auth/logout", false);
             connection.setConnectTimeout(10000);
             connection.setReadTimeout(10000);
             connection.setRequestMethod("POST");

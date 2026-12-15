@@ -5,7 +5,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.SecureRandom;
@@ -295,7 +294,7 @@ final class PushRelay {
     }
 
     private static Response request(String method, String url, JSONObject body) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = InstanceRequest.open(url, true);
         try {
             conn.setRequestMethod(method);
             conn.setConnectTimeout(15000);

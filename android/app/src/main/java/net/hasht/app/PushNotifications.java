@@ -16,7 +16,6 @@ import androidx.core.app.NotificationManagerCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -101,8 +100,7 @@ final class PushNotifications {
 
     /** Only a path on the sending instance, never another host on a payload's say-so. */
     static String imageUrl(String backend, String image) {
-        if (image == null || !image.startsWith("/") || image.startsWith("//")) return null;
-        return backend + image;
+        return InstanceRequest.imageUrl(backend, image);
     }
 
     /** Tries each instance's key; the one whose GCM tag verifies sent it. */
@@ -160,7 +158,7 @@ final class PushNotifications {
         if (raw == null) return null;
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(raw).openConnection();
+            connection = InstanceRequest.open(raw, false);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(5000);
             if (connection.getResponseCode() != 200) return null;

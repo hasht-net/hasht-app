@@ -12,5 +12,8 @@ public class PushImageTest {
         assertNull(PushNotifications.imageUrl("https://a.test", ""));
         assertNull(PushNotifications.imageUrl("https://a.test", "https://evil.test/x.png"));
         assertNull(PushNotifications.imageUrl("https://a.test", "//evil.test/x.png"));
+        assertNull(PushNotifications.imageUrl("https://a.test", "/\\evil.test/x.png"));
+        assertNull(PushNotifications.imageUrl("https://a.test", "/x#fragment"));
+        assertNull(PushNotifications.imageUrl("file:///etc", "/passwd"));
     }
 }
