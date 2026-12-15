@@ -104,6 +104,22 @@ public class CallCapturePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    func stopCapture(then load: @escaping () -> Void) {
+        pendingRestore?.cancel()
+        guard let webView = bridge?.webView else { load(); return }
+        let group = DispatchGroup()
+        if webView.microphoneCaptureState != .none {
+            group.enter()
+            webView.setMicrophoneCaptureState(.none) { group.leave() }
+        }
+        if webView.cameraCaptureState != .none {
+            group.enter()
+            webView.setCameraCaptureState(.none) { group.leave() }
+        }
+        if group.wait(timeout: .now()) == .success { load() }
+        else { group.notify(queue: .main, execute: load) }
+    }
+
     private func captureState() -> [String: Any] {
         guard let webView = bridge?.webView else { return [:] }
         return [

@@ -85,8 +85,7 @@ class HashtWebViewClient extends BridgeWebViewClient {
         OngoingCallService.stopScreen(activity);
         OngoingCallService.stopCall(activity);
         recovery.destroy();
-        if (view.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) view.getParent()).removeView(view);
-        view.destroy();
+        ((MainActivity) activity).destroyWebView();
         // Only real crashes: the system also reclaims a background renderer
         // for memory, and that says nothing about the page.
         if (detail.didCrash()) {

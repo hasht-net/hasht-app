@@ -12,8 +12,7 @@ import com.google.firebase.messaging.RemoteMessage;
 public class HashtMessagingService extends FirebaseMessagingService {
     @Override
     public void onNewToken(@NonNull String token) {
-        PushStore.setToken(this, token);
-        PushRelay.refreshToken(this, token);
+        PushRelay.tokenChanged(this, token);
     }
 
     @Override

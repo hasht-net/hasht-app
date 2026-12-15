@@ -19,6 +19,7 @@ struct PushRegistration: Codable, Equatable {
     let auth: Data
     var created: Double? = nil
     var accountKey: String? = nil
+    var refreshedToken: String? = nil
     var key: String { accountKey ?? origin }
 
     var publicKey: Data? {

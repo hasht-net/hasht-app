@@ -511,11 +511,14 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
                 "removed": removedAccounts.filter { $0["origin"] == Self.originKey(url) }.compactMap { $0["key"] }
               ]), let json = String(data: config, encoding: .utf8) else { return }
         let source = """
-        window.HashtAccount = (() => {
+        (() => {
           const config = \(json);
-          return {getOrigin: () => config.origin, getAccountID: () => config.id, getStorageKey: () => config.key, getRemovedStorageKeys: () => JSON.stringify(config.removed)};
+          if (window !== window.top || location.origin !== config.origin) return;
+          Object.defineProperty(window, 'HashtAccount', {value: Object.freeze({
+            getOrigin: () => config.origin, getAccountID: () => config.id, getStorageKey: () => config.key, getRemovedStorageKeys: () => JSON.stringify(config.removed)
+          })});
+          \(script)
         })();
-        \(script)
         """
         let controller = webView.configuration.userContentController
         let others = controller.userScripts.filter { $0 !== accountScript }
@@ -835,8 +838,8 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         ShareSession.save(nil)
         activeId = nil
         DispatchQueue.main.async { [weak self] in
-            guard let local = self?.bridge?.config.serverURL else { return }
-            self?.bridge?.webView?.load(URLRequest(url: local))
+            guard let self, let local = self.bridge?.config.serverURL else { return }
+            self.start(local, fromPicker: false)
         }
     }
 
@@ -857,6 +860,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     /// was queued). Capacitor's own first load, the picker, comes after that.
     private var launching = true
     private var launchLoad: (url: URL, fromPicker: Bool)?
+    private var loadGeneration = 0
 
     /// From MainViewController.viewDidLoad, straight after Capacitor starts
     /// the picker: replacing it in the same turn, rather than a main-queue hop
@@ -870,9 +874,19 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func start(_ url: URL, fromPicker: Bool) {
         guard let webView = bridge?.webView else { return }
-        installAccountSession(in: webView)
-        if fromPicker { (bridge?.viewController as? MainViewController)?.quietNextLoad() }
-        webView.load(URLRequest(url: url))
+        loadGeneration += 1
+        let generation = loadGeneration
+        let load = { [weak self, weak webView] in
+            guard let self, let webView, self.loadGeneration == generation else { return }
+            self.installAccountSession(in: webView)
+            if fromPicker { (self.bridge?.viewController as? MainViewController)?.quietNextLoad() }
+            webView.load(URLRequest(url: url))
+        }
+        if let capture = bridge?.plugin(withName: "CallCapture") as? CallCapturePlugin {
+            capture.stopCapture(then: load)
+        } else {
+            load()
+        }
     }
 }
 
@@ -1002,6 +1016,12 @@ enum PluginCallPolicy {
     ]
 
     enum Verdict: Equatable { case allow, unknownPlugin, wrongFrame, pickerOnly, restricted }
+
+    static func isPrivilegedPrompt(_ prompt: String) -> Bool {
+        guard let body = try? JSONSerialization.jsonObject(with: Data(prompt.utf8), options: .fragmentsAllowed),
+              let type = (body as? [String: Any])?["type"] as? String else { return false }
+        return type == "CapacitorCookies.get" || type == "CapacitorCookies.set"
+    }
 
     static func verdict(type: String?, pluginId: String?, method: String?, isRegistered: (String) -> Bool,
                         mainFrame: Bool, origin: String, pickerOrigins: Set<String>, activeOrigin: String?) -> Verdict {

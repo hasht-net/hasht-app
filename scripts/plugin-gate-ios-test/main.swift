@@ -46,5 +46,14 @@ expect(v("NativePush", "register", origin: "https://other.example"), .wrongFrame
 expect(v(nil, nil, type: "js.error", origin: active), .allow, "instance js.error")
 expect(v(nil, nil, type: "js.error", main: false, origin: "https://ads.example"), .wrongFrame, "iframe js.error")
 expect(v(nil, nil, type: "cordova", origin: "https://evil.example"), .wrongFrame, "foreign cordova")
+for (prompt, blocked) in [
+    (#"{"type":"CapacitorCookies.get"}"#, true), (#"{"type":"CapacitorCookies.set"}"#, true),
+    ("Enter a name", false), (#"{"type":"ordinary"}"#, false)
+] {
+    if PluginCallPolicy.isPrivilegedPrompt(prompt) != blocked {
+        failures += 1
+        print("FAIL privileged prompt classification")
+    }
+}
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("plugin gate: all passed")

@@ -55,6 +55,11 @@ public class NativePushPlugin extends Plugin {
         network.execute(() -> PushRelay.flushDeletes(context));
     }
 
+    @Override
+    protected void handleOnResume() {
+        PushRelay.retryRefresh(getContext());
+    }
+
     // --- From the page
 
     @PluginMethod
@@ -138,10 +143,10 @@ public class NativePushPlugin extends Plugin {
         Context context = getContext();
         network.execute(() -> {
             try {
+                String previousToken = PushStore.token(context);
                 String token = Tasks.await(FirebaseMessaging.getInstance().getToken(),
                     TOKEN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                PushStore.setToken(context, token);
-                PushStore.Registration reg = PushRelay.register(context, origin, relay, token, backendOrigin);
+                PushStore.Registration reg = PushRelay.register(context, origin, relay, token, backendOrigin, previousToken);
                 JSObject result = new JSObject();
                 result.put("endpoint", reg.endpoint);
                 result.put("p256dh", PushStore.b64(reg.publicKey));

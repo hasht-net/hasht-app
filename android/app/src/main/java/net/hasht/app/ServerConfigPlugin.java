@@ -230,8 +230,14 @@ public class ServerConfigPlugin extends Plugin {
 
     private void open(DeepLinks.Target target, String id) {
         if (id.equals(activeId())) {
-            // Same entry, but loading the link still replaces the page holding a call.
-            CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> bridge.getWebView().loadUrl(target.url));
+            if (!OngoingCallService.isCallActive()) {
+                bridge.getWebView().loadUrl(target.url);
+                return;
+            }
+            CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> {
+                pendingLinkUrl = target.url;
+                restart();
+            });
             return;
         }
         CallGuard.confirmLeave(getActivity(), serverName(getContext(), id), () -> {
