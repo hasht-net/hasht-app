@@ -555,7 +555,10 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     static func originKey(_ url: URL) -> String {
-        let port = url.port.map { ":\($0)" } ?? ""
+        let scheme = url.scheme?.lowercased() ?? ""
+        let port = url.port.flatMap { value in
+            (scheme == "https" && value == 443) || (scheme == "http" && value == 80) ? nil : ":\(value)"
+        } ?? ""
         return "\(url.scheme ?? "")://\(url.host ?? "")\(port)".lowercased()
     }
 
@@ -990,7 +993,9 @@ final class PluginCallGate: NSObject, WKScriptMessageHandler {
     }
 
     static func originKey(_ origin: WKSecurityOrigin) -> String {
-        let port = origin.port == 0 ? "" : ":\(origin.port)"
+        let scheme = origin.protocol.lowercased()
+        let port = origin.port == 0 || (scheme == "https" && origin.port == 443)
+            || (scheme == "http" && origin.port == 80) ? "" : ":\(origin.port)"
         return "\(origin.protocol)://\(origin.host)\(port)".lowercased()
     }
 

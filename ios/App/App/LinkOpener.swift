@@ -86,7 +86,9 @@ final class LinkUIDelegate: NSObject, WKUIDelegate {
               PluginCallGate.originKey(frame.securityOrigin) == active,
               ServerConfigPlugin.originKey(current) == active else { return decisionHandler(.deny) }
         switch type {
-        case .camera, .microphone, .cameraAndMicrophone: decisionHandler(.grant)
+        // Origin validation is not user consent. Let WebKit ask for each
+        // capture rather than granting a saved server perpetual access.
+        case .camera, .microphone, .cameraAndMicrophone: decisionHandler(.prompt)
         @unknown default: decisionHandler(.deny)
         }
     }
