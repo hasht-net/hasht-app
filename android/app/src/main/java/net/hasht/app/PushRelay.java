@@ -212,10 +212,17 @@ final class PushRelay {
     }
 
     static void tokenChanged(Context context, String token) {
+        Context app = context.getApplicationContext();
+        long generation;
         synchronized (refreshLock) {
-            PushStore.setToken(context, token);
-            retryRefresh(context);
+            PushStore.setToken(app, token);
+            if (pendingRefresh != null) pendingRefresh.cancel(false);
+            pendingRefresh = null;
+            retrySeconds = 5;
+            generation = ++refreshGeneration;
         }
+        // Keep the first attempt inside FirebaseMessagingService's worker callback.
+        if (!refreshRegistrations(app)) scheduleRetry(app, generation);
     }
 
     static void retryRefresh(Context context) {
@@ -233,15 +240,17 @@ final class PushRelay {
                 if (generation != refreshGeneration) return;
                 pendingRefresh = null;
             }
-            if (!refreshRegistrations(context)) {
-                synchronized (refreshLock) {
-                    if (generation == refreshGeneration) {
-                        scheduleRefresh(context, retrySeconds);
-                        retrySeconds = Math.min(300, retrySeconds * 2);
-                    }
-                }
-            }
+            if (!refreshRegistrations(context)) scheduleRetry(context, generation);
         }, delay, TimeUnit.SECONDS);
+    }
+
+    private static void scheduleRetry(Context context, long generation) {
+        synchronized (refreshLock) {
+            if (generation == refreshGeneration) {
+                scheduleRefresh(context, retrySeconds);
+                retrySeconds = Math.min(300, retrySeconds * 2);
+            }
+        }
     }
 
     private static synchronized boolean refreshRegistrations(Context context) {
