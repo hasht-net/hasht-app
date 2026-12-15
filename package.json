@@ -13,21 +13,21 @@
     "android": "npm run sync && cap open android"
   },
   "dependencies": {
-    "@capacitor/android": "^9.1.1",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/browser": "^9.0.2",
     "@capacitor/core": "^9.1.1",
     "@capacitor/haptics": "^9.0.0",
-    "@capacitor/ios": "^9.1.1",
+    "@capacitor/ios": "^9.2.0",
     "@capacitor/keyboard": "^9.0.0",
     "@capacitor/preferences": "^9.0.2",
     "@capacitor/status-bar": "^9.0.2",
-    "@fontsource-variable/manrope": "^5.3.0"
+    "@fontsource-variable/manrope": "^5.3.2"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.2.0",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   },
   "overrides": {
     "rimraf": {
