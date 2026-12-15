@@ -62,6 +62,18 @@ final class LinkUIDelegate: NSObject, WKUIDelegate {
     }
 
     func webView(
+        _ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void
+    ) {
+        if PluginCallPolicy.isPrivilegedPrompt(prompt) {
+            completionHandler(nil)
+        } else if wrapped.webView?(webView, runJavaScriptTextInputPanelWithPrompt: prompt, defaultText: defaultText,
+                                   initiatedByFrame: frame, completionHandler: completionHandler) == nil {
+            completionHandler(nil)
+        }
+    }
+
+    func webView(
         _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
         initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
         decisionHandler: @escaping (WKPermissionDecision) -> Void

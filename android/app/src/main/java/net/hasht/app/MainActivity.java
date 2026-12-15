@@ -266,7 +266,28 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         if (loadRecovery != null) loadRecovery.destroy();
         backHandler.removeCallbacksAndMessages(null);
+        destroyWebView();
         super.onDestroy();
+    }
+
+    private boolean webViewDestroyed;
+
+    void destroyWebView() {
+        if (webViewDestroyed || getBridge() == null) return;
+        webViewDestroyed = true;
+        // The WebView, not the foreground service, owns WebRTC capture.
+        WebView view = getBridge().getWebView();
+        if (view.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) view.getParent()).removeView(view);
+        }
+        view.removeAllViews();
+        view.destroy();
+    }
+
+    @Override
+    public void onDetachedFromWindow() {
+        // The activity explicitly destroys the old WebView after removing it.
+        destroyWebView();
     }
 
     /** Whether the app is on screen; pushes for the instance shown are skipped. */

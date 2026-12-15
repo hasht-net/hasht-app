@@ -51,6 +51,7 @@ final class PushStore {
         final byte[] privateKey; // PKCS#8
         final byte[] publicKey; // X9.62 uncompressed
         final byte[] auth;
+        String refreshedToken;
 
         Registration(String origin, String relayUrl, String id, String endpoint,
                      byte[] privateKey, byte[] publicKey, byte[] auth) {
@@ -73,6 +74,7 @@ final class PushStore {
                 .put("relayUrl", relayUrl)
                 .put("id", id)
                 .put("endpoint", endpoint)
+                .put("refreshedToken", refreshedToken)
                 .put("privateKey", b64(privateKey))
                 .put("publicKey", b64(publicKey))
                 .put("auth", b64(auth));
@@ -84,6 +86,7 @@ final class PushStore {
                 o.getString("endpoint"), unb64(o.getString("privateKey")),
                 unb64(o.getString("publicKey")), unb64(o.getString("auth")));
             registration.accountKey = o.isNull("accountKey") ? null : o.optString("accountKey", null);
+            registration.refreshedToken = o.optString("refreshedToken", null);
             return registration;
         }
     }
@@ -199,7 +202,7 @@ final class PushStore {
     }
 
     static void setToken(Context context, String token) {
-        prefs(context).edit().putString(KEY_TOKEN, token).apply();
+        prefs(context).edit().putString(KEY_TOKEN, token).commit();
     }
 
     /** Only sealing may create the key: a new one can't open what's already stored. */

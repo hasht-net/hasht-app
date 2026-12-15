@@ -4,6 +4,21 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../public/native/account-session.js', import.meta.url), 'utf8');
+const swiftSource = readFileSync(new URL('../ios/App/App/ServerConfigPlugin.swift', import.meta.url), 'utf8');
+
+test('the iOS document-start script only publishes account context to the expected main frame', () => {
+  const origin = 'https://chat.test';
+  const config = { origin, id: 'account', key: 'auth', removed: ['removed-auth'] };
+  const script = swiftSource.match(/func installAccountSession[\s\S]*?let source = """([\s\S]*?)"""/)[1]
+    .replace('\\(json)', JSON.stringify(config)).replace('\\(script)', 'window.accountSessionStarted = true;');
+  for (const [pageOrigin, main, allowed] of [[origin, true, true], [origin, false, false], ['https://sso.test', true, false]]) {
+    const window = {};
+    window.top = main ? window : {};
+    vm.runInNewContext(script, { window, location: { origin: pageOrigin } });
+    assert.equal(window.HashtAccount?.getAccountID(), allowed ? config.id : undefined);
+    assert.equal(window.accountSessionStarted, allowed ? true : undefined);
+  }
+});
 
 function page(data, id, { legacy = false, origin = 'https://chat.test', removed = [], getRemovedStorageKeys = () => JSON.stringify(removed) } = {}) {
   const listeners = [];

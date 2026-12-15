@@ -1,8 +1,10 @@
 package net.hasht.app;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import java.security.KeyStoreException;
 import java.security.ProviderException;
@@ -22,5 +24,12 @@ public class PushStoreTest {
             () -> PushStore.unseal(() -> { throw new KeyStoreException("busy"); }));
         assertThrows(PushStore.UnreadableException.class,
             () -> PushStore.unseal(() -> { throw new ProviderException("keystore died"); }));
+    }
+
+    @Test public void onlyMissingRelayRowsAreReplacedDuringRefresh() {
+        assertTrue(PushRelay.refreshExisting(204));
+        assertFalse(PushRelay.refreshExisting(404));
+        assertThrows(IllegalStateException.class, () -> PushRelay.refreshExisting(429));
+        assertThrows(IllegalStateException.class, () -> PushRelay.refreshExisting(503));
     }
 }
