@@ -27,7 +27,7 @@ on:
         required: true
         type: string
       ref:
-        description: "Optional source branch for an iOS-only prerelease test build"
+        description: "Optional source ref on main's history for an iOS-only prerelease test build"
         required: false
         type: string
       platforms:
@@ -43,8 +43,7 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   # Resolves tag/version/build/prerelease once so neither platform job has to
@@ -86,6 +85,17 @@ jobs:
           if ! [[ "$tag" =~ $pattern ]]; then
             echo "::error::Release tag must look like vX.Y.Z or vX.Y.Z-beta.N"; exit 1
           fi
+          resolve_main_commit() {
+            local source="$1" sha compare_status
+            sha=$(gh api "/repos/$GITHUB_REPOSITORY/commits/$source" -q .sha) || return 1
+            compare_status=$(gh api "/repos/$GITHUB_REPOSITORY/compare/${sha}...refs/heads/main" -q .status) || return 1
+            if [ "$compare_status" != "identical" ] && [ "$compare_status" != "ahead" ]; then
+              echo "::error::Release commit $sha ($source) is not an ancestor of main (compare status: $compare_status)" >&2
+              return 1
+            fi
+            echo "$sha"
+          }
+          sha=$(resolve_main_commit "refs/tags/$tag")
           if [ "$GITHUB_EVENT_NAME" = "release" ]; then
             prerelease="$RELEASE_PRERELEASE"
           else
@@ -94,12 +104,11 @@ jobs:
             prerelease=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" \
               --json isPrerelease -q .isPrerelease)
           fi
-          source="$tag"
           if [ -n "$SOURCE_REF" ]; then
             if [ "$prerelease" != true ] || [ "$PLATFORMS" != ios ]; then
               echo '::error::Source override requires an iOS-only prerelease build'; exit 1
             fi
-            source="$SOURCE_REF"
+            sha=$(resolve_main_commit "$SOURCE_REF")
           fi
           # Both stores want a bare X.Y.Z marketing version, so the -beta.N
           # suffix is dropped. The tag itself stays on the GitHub release.
@@ -111,7 +120,7 @@ jobs:
             echo "tag=$tag"
             echo "version=$version"
             echo "display_version=$display_version"
-            echo "sha=$(gh api "/repos/$GITHUB_REPOSITORY/commits/$source" -q .sha)"
+            echo "sha=$sha"
             echo "prerelease=$prerelease"
             [ "$PLATFORMS" = "android" ] && echo "ios=false" || echo "ios=true"
             [ "$PLATFORMS" = "ios" ] && echo "android=false" || echo "android=true"
@@ -146,6 +155,7 @@ jobs:
   android:
     name: "Android"
     runs-on: ubuntu-latest
+    environment: release
     needs: meta
     if: ${{ needs.meta.outputs.android == 'true' }}
     timeout-minutes: 30
@@ -328,6 +338,7 @@ jobs:
     # Builds need the iOS 27.1+ SDK to fill the iPhone Duo's display; the
     # macos-26 image tops out at Xcode 26.
     runs-on: xcode-27
+    environment: release
     needs: meta
     if: ${{ needs.meta.outputs.ios == 'true' }}
     timeout-minutes: 45
