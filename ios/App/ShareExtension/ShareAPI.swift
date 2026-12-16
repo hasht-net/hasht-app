@@ -44,7 +44,10 @@ final class ShareAPI: NSObject, URLSessionTaskDelegate {
     }
 
     private func request(_ path: String, method: String = "GET") throws -> URLRequest {
-        guard let base = URL(string: auth.origin), let url = URL(string: "/api" + path, relativeTo: base) else {
+        guard let base = ShareSession.httpsURL(auth.origin) else {
+            throw ShareError.message("Sharing requires an HTTPS instance. Open Hasht and reconnect.")
+        }
+        guard let url = URL(string: "/api" + path, relativeTo: base) else {
             throw ShareError.message("Invalid instance address. Open Hasht and reconnect.")
         }
         var request = URLRequest(url: url)

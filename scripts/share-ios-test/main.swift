@@ -115,6 +115,20 @@ func run() async throws {
 
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [MockServer.self]
+    try require(ShareSession.httpsURL("https://hasht.example")?.host == "hasht.example", "HTTPS origins must be eligible for session sync")
+    try require(ShareSession.httpsURL("HTTPS://hasht.example:8443")?.port == 8443, "HTTPS is case-insensitive and may use a custom port")
+    for origin in ["http://hasht.example", "ftp://hasht.example", "", "//hasht.example", "https:/hasht.example"] {
+        try require(ShareSession.httpsURL(origin) == nil, "session sync accepted an invalid or insecure origin: \(origin)")
+        let blocked = ShareAPI(auth: ShareSession(origin: origin, token: "test-token", username: "test"), configuration: config)
+        defer { blocked.cancel() }
+        do {
+            _ = try await blocked.get("/me/channels")
+            throw ShareError.rejected("share API accepted an invalid or insecure origin: \(origin)")
+        } catch ShareError.message(let message) {
+            try require(message.contains("HTTPS"), "missing HTTPS requirement for invalid or insecure origin: \(origin)")
+        }
+    }
+    try require(MockServer.requests.isEmpty, "an invalid or insecure origin reached the network")
     let api = ShareAPI(auth: ShareSession(origin: "https://hasht.example", token: "test-token", username: "test"), configuration: config)
     defer { api.cancel() }
     let destinations = try await api.destinations()
@@ -150,6 +164,7 @@ func run() async throws {
     try require(json["client_id"] as? String == clientID, "message idempotency key missing")
     try require(json["attachment_ids"] as? [String] == ["attachment"], "attachment not linked")
     try require(MockServer.requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer test-token" }, "missing authorization")
+    try require(MockServer.requests.allSatisfy { $0.url?.scheme == "https" }, "a credentialed request was not HTTPS")
     do {
         _ = try await api.get("/expired")
         throw ShareError.message("401 was ignored")

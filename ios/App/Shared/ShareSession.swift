@@ -7,6 +7,12 @@ struct ShareSession: Codable, Equatable {
     let token: String
     let username: String
 
+    static func httpsURL(_ origin: String) -> URL? {
+        guard let url = URL(string: origin), url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
     private static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "net.hasht.app.share-session",
