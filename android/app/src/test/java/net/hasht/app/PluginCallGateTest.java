@@ -6,6 +6,11 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class PluginCallGateTest {
+    @org.junit.Test public void pickerBridgeRejectsForeignDocuments() {
+        assertTrue(PluginCallGate.allowsDocument("http://localhost", "http://localhost/picker"));
+        assertFalse(PluginCallGate.allowsDocument("http://localhost", "https://elsewhere.example/"));
+        assertFalse(PluginCallGate.allowsDocument("http://localhost", null));
+    }
     @Test public void deniesPrivilegedCoreCalls() {
         for (String plugin : new String[] { "WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "Browser" }) {
             assertFalse(plugin, PluginCallGate.allows(true, plugin, "get"));
