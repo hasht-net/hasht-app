@@ -31,9 +31,8 @@ final class ShareSessionSync: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
-              let active = serverConfig?.activeServer, let activeURL = URL(string: active.url),
+              let active = serverConfig?.activeServer, let activeURL = ShareSession.httpsURL(active.url),
               let current = webView?.url,
-              ["https", "http"].contains(activeURL.scheme),
               ServerConfigPlugin.originKey(current) == ServerConfigPlugin.originKey(activeURL),
               let frameURL = message.frameInfo.request.url,
               ServerConfigPlugin.originKey(frameURL) == ServerConfigPlugin.originKey(activeURL),
