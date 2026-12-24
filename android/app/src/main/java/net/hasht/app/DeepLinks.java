@@ -19,6 +19,8 @@ final class DeepLinks {
     /** The hosted instance: a link to it may add it without asking. */
     static final String HOSTED_ORIGIN = "https://chat.hasht.net";
 
+    private static final String PENDING_FRIENDS_QUERY = "friends=pending";
+    private static final String PENDING_FRIENDS_PATH = "/?" + PENDING_FRIENDS_QUERY;
     private static final Pattern INVITE = Pattern.compile("^/invite/[A-Za-z0-9]{1,32}/?$");
     private static final Pattern SERVER = Pattern.compile("^/servers/[0-9a-fA-F-]{1,64}$");
     private static final Pattern MESSAGE = Pattern.compile("^/channels/[0-9a-fA-F-]{1,64}/[0-9a-fA-F-]{1,64}$");
@@ -38,7 +40,7 @@ final class DeepLinks {
 
     /**
      * An https link (App Link, banner) or hasht://open?url=…, reduced to its
-     * origin plus an allowlisted path. Any other path opens the instance root.
+     * origin plus an allowlisted destination. Otherwise opens the instance root.
      * Null for anything else.
      */
     static Target target(String raw) {
@@ -54,9 +56,11 @@ final class DeepLinks {
         }
         if (link.getRawUserInfo() != null) return null;
         String origin = originKey(link);
-        String path = link.getRawPath() == null ? "" : link.getRawPath();
-        boolean routed = INVITE.matcher(path).matches() || SERVER.matcher(path).matches() || MESSAGE.matcher(path).matches();
-        return new Target(origin, origin + (routed ? path : "/"));
+        String path = link.getRawPath();
+        if ("/".equals(path) && PENDING_FRIENDS_QUERY.equals(link.getRawQuery())) {
+            return new Target(origin, origin + PENDING_FRIENDS_PATH);
+        }
+        return new Target(origin, origin + (isRoutedPath(path) ? path : "/"));
     }
 
     /** Whether a link tapped inside the webview should go through the router. */
@@ -65,7 +69,7 @@ final class DeepLinks {
     }
 
     static String continuationPath(String path) {
-        if ("/".equals(path)) return path;
+        if ("/".equals(path) || PENDING_FRIENDS_PATH.equals(path)) return path;
         if (!isRoutedPath(path)) return "/";
         return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }

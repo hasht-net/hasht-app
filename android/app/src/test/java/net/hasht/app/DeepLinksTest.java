@@ -31,8 +31,28 @@ public class DeepLinksTest {
         }
     }
 
-    @Test public void queryAndFragmentNeverSurvive() {
+    @Test public void inviteQueryAndFragmentAreStripped() {
         assertEquals(HOSTED + "/invite/abc", DeepLinks.target(HOSTED + "/invite/abc?native_auth=1&token=2").url);
+    }
+
+    @Test public void pendingFriendsSurvivesAndroidOpenInApp() {
+        String path = "/?friends=pending";
+        assertEquals(HOSTED + path, DeepLinks.target(HOSTED + path).url);
+        DeepLinks.Target target = DeepLinks.target("hasht://open?url=https%3A%2F%2Fchat.example.com%3A8443%2F%3Ffriends%3Dpending");
+        assertEquals("https://chat.example.com:8443", target.origin);
+        assertEquals(target.origin + path, target.url);
+        assertEquals(path, DeepLinks.continuationPath(path));
+    }
+
+    @Test public void pendingFriendsOnlyAllowsTheExactRootQuery() {
+        for (String path : new String[] {"/?friends=", "/?friends=all", "/?friends=pending&token=x",
+                "/?friends=pending&friends=all", "//?friends=pending", "/settings?friends=pending"}) {
+            assertEquals(path, HOSTED + "/", DeepLinks.target(HOSTED + path).url);
+            assertEquals(path, "/", DeepLinks.continuationPath(path));
+        }
+        assertEquals(HOSTED + "/?friends=pending", DeepLinks.target(HOSTED + "/?friends=pending#token=x").url);
+        assertEquals("/", DeepLinks.continuationPath("/?friends=pending#token=x"));
+        assertEquals("/", DeepLinks.continuationPath(null));
     }
 
     @Test public void hashtOpenCarriesAnEncodedHttpsUrl() {
