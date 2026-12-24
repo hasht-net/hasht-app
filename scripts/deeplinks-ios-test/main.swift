@@ -12,7 +12,7 @@ let hosted = "https://chat.hasht.net"
 let message = "/channels/0b6f3c1e-8a2d-4c7e-9f10-2a3b4c5d6e7f/9f102a3b-4c5d-6e7f-0b6f-3c1e8a2d4c7e"
 func target(_ raw: String) -> DeepLinks.Target? { URL(string: raw).flatMap(DeepLinks.target) }
 
-// Allowlisted paths only; query and fragment never survive.
+// Allowlisted destinations only.
 check(target(hosted + "/invite/abc123")?.url.absoluteString == hosted + "/invite/abc123", "invite kept")
 check(target(hosted + message + "?x=1#y")?.url.absoluteString == hosted + message, "message kept, query dropped")
 check(target(hosted + "/invite/abc?native_auth=1")?.url.absoluteString == hosted + "/invite/abc", "native_auth dropped")
@@ -25,6 +25,21 @@ let open = target("hasht://open?url=https%3A%2F%2Fchat.example.com%3A8443%2Finvi
 check(open?.origin == "https://chat.example.com:8443", "open origin with port")
 check(open?.url.absoluteString == "https://chat.example.com:8443/invite/ABC", "open url")
 check(target("HTTPS://Chat.Hasht.NET/invite/abc")?.origin == hosted, "origin lowercased")
+
+let pending = "/?friends=pending"
+check(target(hosted + pending)?.url.absoluteString == hosted + pending, "Pending destination kept")
+let openPending = target("hasht://open?url=https%3A%2F%2Fchat.example.com%3A8443%2F%3Ffriends%3Dpending")
+check(openPending?.origin == "https://chat.example.com:8443", "Pending origin with port")
+check(openPending?.url.absoluteString == "https://chat.example.com:8443" + pending, "open Pending url")
+check(DeepLinks.continuationPath(pending) == pending, "Pending continuation kept")
+for path in ["/?friends=", "/?friends=all", "/?friends=pending&token=x", "/?friends=pending&friends=all",
+             "//?friends=pending", "/settings?friends=pending"] {
+    check(target(hosted + path)?.url.absoluteString == hosted + "/", "\(path) opens the root")
+    check(DeepLinks.continuationPath(path) == "/", "\(path) continuation discarded")
+}
+check(target(hosted + pending + "#token=x")?.url.absoluteString == hosted + pending, "Pending fragment dropped")
+check(DeepLinks.continuationPath(pending + "#token=x") == "/", "Pending continuation with fragment discarded")
+check(DeepLinks.continuationPath(nil) == "/", "missing continuation opens the root")
 
 // Rejected
 for raw in [
