@@ -10,13 +10,16 @@ enum DeepLinks {
     /// The hosted instance: a link to it may add it without asking.
     static let hostedOrigin = "https://chat.hasht.net"
 
+    private static let pendingFriendsQuery = "friends=pending"
+    private static let pendingFriendsPath = "/?" + pendingFriendsQuery
+
     struct Target: Equatable {
         let origin: String
         let url: URL
     }
 
     /// An https link (universal link, banner) or `hasht://open?url=…`, reduced
-    /// to its origin plus an allowlisted path. Any other path opens the
+    /// to its origin plus an allowlisted destination. Otherwise opens the
     /// instance root. Nil for anything else.
     static func target(_ raw: URL) -> Target? {
         var link = raw
@@ -32,8 +35,15 @@ enum DeepLinks {
               link.user == nil, link.password == nil
         else { return nil }
         let origin = originKey(link)
-        let path = URLComponents(url: link, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
-        guard let url = URL(string: origin + (isRoutedPath(path) ? path : "/")) else { return nil }
+        let components = URLComponents(url: link, resolvingAgainstBaseURL: false)
+        let path = components?.percentEncodedPath ?? ""
+        let destination: String
+        if path == "/", components?.percentEncodedQuery == pendingFriendsQuery {
+            destination = pendingFriendsPath
+        } else {
+            destination = isRoutedPath(path) ? path : "/"
+        }
+        guard let url = URL(string: origin + destination) else { return nil }
         return Target(origin: origin, url: url)
     }
 
@@ -45,8 +55,10 @@ enum DeepLinks {
     }
 
     static func continuationPath(_ value: String?) -> String {
-        guard let value, value == "/" || isRoutedPath(value) else { return "/" }
-        return value.hasSuffix("/") && value != "/" ? String(value.dropLast()) : value
+        guard let value else { return "/" }
+        if value == "/" || value == pendingFriendsPath { return value }
+        guard isRoutedPath(value) else { return "/" }
+        return value.hasSuffix("/") ? String(value.dropLast()) : value
     }
 
     struct Entry {
