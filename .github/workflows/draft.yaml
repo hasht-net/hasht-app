@@ -34,7 +34,7 @@ jobs:
     steps:
       - name: "Draft Release Action"
         id: draft
-        uses: cssnr/draft-release-action@9751da3e14f4e2c55d2ee3d6f00413b625772a45 # v0.1.2
+        uses: cssnr/draft-release-action@c65ca25ecd6e0307a201865b2706285ebb2e17d6 # v0.2.0
         with:
           semver: prerelease
           identifier: beta
