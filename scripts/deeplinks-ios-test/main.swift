@@ -77,6 +77,31 @@ check(DeepLinks.decide(invite, entries: several, defaultId: "s") == .choose(["a"
 
 check(DeepLinks.isRoutedPath("/invite/abc") && DeepLinks.isRoutedPath(message) && !DeepLinks.isRoutedPath("/"), "routed paths")
 
+// hasht://step-up
+let stepUpCode = String(repeating: "ab", count: 32)
+func stepUp(_ raw: String) -> DeepLinks.StepUpCallback? { URL(string: raw).flatMap(DeepLinks.stepUpCallback) }
+let stepUpState = String(repeating: "cd", count: 32)
+check(stepUp("hasht://step-up?code=\(stepUpCode)") == .init(code: stepUpCode, state: nil), "step-up code")
+check(stepUp("HASHT://STEP-UP?code=\(stepUpCode)") == .init(code: stepUpCode, state: nil), "step-up scheme and host are case-insensitive")
+check(stepUp("hasht://step-up?cancelled=1") == .init(code: nil, state: nil), "step-up cancelled")
+check(stepUp("hasht://step-up?code=\(stepUpCode)&state=\(stepUpState)") == .init(code: stepUpCode, state: stepUpState), "step-up code with state")
+check(stepUp("hasht://step-up?cancelled=1&state=\(stepUpState)") == .init(code: nil, state: stepUpState), "step-up cancel with state")
+check(stepUp("hasht://step-up?code=\(stepUpCode)&state=\(stepUpState)%0A")?.state == nil, "malformed state is dropped")
+check(!DeepLinks.isHex64(String(repeating: "\u{FF10}", count: 64)), "fullwidth digits are not hex")
+check(!DeepLinks.isHex64(stepUpCode + "\n") && DeepLinks.isHex64(stepUpCode.uppercased()), "hex check is exact and case-insensitive")
+for raw in [
+    "hasht://step-up?code=123456",
+    "hasht://step-up?code=\(stepUpCode)0",
+    "hasht://step-up?code=\(stepUpCode)%0A",
+    "hasht://step-up",
+    "hasht://step-up?cancelled=0",
+    "hasht://auth?code=\(stepUpCode)",
+    "https://chat.hasht.net/step-up?code=\(stepUpCode)",
+] {
+    check(stepUp(raw) == nil, "ignores \(raw)")
+}
+check(target("hasht://step-up?code=\(stepUpCode)") == nil, "step-up callback is never routed")
+
 let accounts: [NativeSignInAccount.Entry] = [.init(id: "a", username: "alice"), .init(id: "b", username: "bob")]
 check(NativeSignInAccount.select(accounts, username: "alice", activeId: "b") == "a", "handoff reuses same account")
 check(NativeSignInAccount.select(accounts, username: "carol", activeId: "a") == nil, "different account stays separate")

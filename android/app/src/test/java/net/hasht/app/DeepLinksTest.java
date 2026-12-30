@@ -61,6 +61,36 @@ public class DeepLinksTest {
         assertEquals("https://chat.example.com:8443/invite/ABC", target.url);
     }
 
+    @Test public void stepUpCallbackCarriesOnlyAWellFormedCodeOrACancel() {
+        String code = new String(new char[32]).replace("\0", "ab");
+        assertEquals(code, DeepLinks.stepUpCallback("hasht://step-up?code=" + code).code);
+        assertEquals(code, DeepLinks.stepUpCallback("HASHT://STEP-UP?code=" + code).code);
+        DeepLinks.StepUpCallback cancelled = DeepLinks.stepUpCallback("hasht://step-up?cancelled=1");
+        assertNotNull(cancelled);
+        assertNull(cancelled.code);
+        assertNull(cancelled.state);
+        String state = new String(new char[32]).replace("\0", "cd");
+        DeepLinks.StepUpCallback withState = DeepLinks.stepUpCallback("hasht://step-up?code=" + code + "&state=" + state);
+        assertEquals(code, withState.code);
+        assertEquals(state, withState.state);
+        assertEquals(state, DeepLinks.stepUpCallback("hasht://step-up?cancelled=1&state=" + state).state);
+        assertNull("malformed state is dropped", DeepLinks.stepUpCallback("hasht://step-up?code=" + code + "&state=" + state + "%0A").state);
+        for (String raw : new String[] {
+                "hasht://step-up?code=123456",
+                "hasht://step-up?code=" + code + "0",
+                "hasht://step-up?code=" + code + "%0A",
+                "hasht://step-up",
+                "hasht://step-up?cancelled=0",
+                "hasht://auth?code=" + code,
+                "https://chat.hasht.net/step-up?code=" + code,
+                "not a url",
+        }) {
+            assertNull(raw, DeepLinks.stepUpCallback(raw));
+        }
+        assertNull(DeepLinks.stepUpCallback(null));
+        assertNull("never routed", DeepLinks.target("hasht://step-up?code=" + code));
+    }
+
     @Test public void rejectsNonHttpsAndOddLinks() {
         String[] bad = {
             "http://chat.hasht.net/invite/abc",

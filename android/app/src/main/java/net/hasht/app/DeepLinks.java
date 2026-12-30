@@ -120,6 +120,37 @@ final class DeepLinks {
         return new Decision(Decision.Kind.CHOOSE, null, matches);
     }
 
+    private static final Pattern STEP_UP_CODE = Pattern.compile("^[0-9a-fA-F]{64}$");
+
+    /** The security page's hasht://step-up callback. */
+    static final class StepUpCallback {
+        /** Null when the user cancelled in the browser. */
+        final String code;
+        /** The value the shell sent the page, echoed back; null if absent. */
+        final String state;
+
+        private StepUpCallback(String code, String state) {
+            this.code = code;
+            this.state = state;
+        }
+    }
+
+    /**
+     * The security page's hasht://step-up?code=… or ?cancelled=1, with its
+     * state. Null for anything else, including a malformed code.
+     */
+    static StepUpCallback stepUpCallback(String raw) {
+        URI link = parse(raw);
+        if (link == null || !"hasht".equalsIgnoreCase(link.getScheme()) || !"step-up".equalsIgnoreCase(link.getHost())) {
+            return null;
+        }
+        String state = queryParam(link.getRawQuery(), "state");
+        if (state != null && !STEP_UP_CODE.matcher(state).matches()) state = null;
+        String code = queryParam(link.getRawQuery(), "code");
+        if (code != null && STEP_UP_CODE.matcher(code).matches()) return new StepUpCallback(code, state);
+        return "1".equals(queryParam(link.getRawQuery(), "cancelled")) ? new StepUpCallback(null, state) : null;
+    }
+
     /** Same shape as ServerConfigPlugin.originKey, for URIs. */
     static String originKey(URI url) {
         String port = url.getPort() == -1 ? "" : ":" + url.getPort();

@@ -85,6 +85,32 @@ enum DeepLinks {
         return .choose(matching)
     }
 
+    struct StepUpCallback: Equatable {
+        /// Nil when the user cancelled in the browser.
+        let code: String?
+        /// The value the shell sent the page, echoed back; nil if absent.
+        let state: String?
+    }
+
+    /// The security page's `hasht://step-up?code=…` or `?cancelled=1`, with
+    /// its `state`. Nil for anything else, including a malformed code.
+    static func stepUpCallback(_ url: URL) -> StepUpCallback? {
+        guard url.scheme?.lowercased() == "hasht", url.host?.lowercased() == "step-up" else { return nil }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in items.first(where: { $0.name == name })?.value }
+        let state = value("state").flatMap { isHex64($0) ? $0 : nil }
+        if let code = value("code"), isHex64(code) { return StepUpCallback(code: code, state: state) }
+        return value("cancelled") == "1" ? StepUpCallback(code: nil, state: state) : nil
+    }
+
+    /// ASCII only. Not a regex (ICU's `$` also matches before a trailing
+    /// newline) nor `isHexDigit` (which accepts fullwidth digits).
+    static func isHex64(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0)
+        }
+    }
+
     /// Same shape as `ServerConfigPlugin.originKey`.
     static func originKey(_ url: URL) -> String {
         let port = url.port.map { ":\($0)" } ?? ""

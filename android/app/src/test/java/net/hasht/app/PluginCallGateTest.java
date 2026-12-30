@@ -37,7 +37,7 @@ public class PluginCallGateTest {
 
     @Test public void retainsInstanceServerConfigCalls() {
         for (String method : new String[] { "setAccount", "signOut", "openAttachment", "saveAttachment",
-                "openSecurityManagement", "openSecuritySettings", "setTheme", "reset", "getLinkMode", "setLinkMode" }) {
+                "openSecurityManagement", "openSecuritySettings", "runSecurityStepUp", "cancelSecurityStepUp", "setTheme", "reset", "getLinkMode", "setLinkMode" }) {
             assertTrue(method, PluginCallGate.allows(true, "ServerConfig", method));
         }
     }

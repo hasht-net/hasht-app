@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SafariServices
 import Capacitor
 import Foundation
@@ -49,7 +50,9 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setAccount", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setDefault", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openSecurityManagement", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "openSecuritySettings", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openSecuritySettings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "runSecurityStepUp", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelSecurityStepUp", returnType: CAPPluginReturnPromise)
     ]
 
     private static let serversKey = "net.hasht.app.servers"
@@ -366,19 +369,24 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// A fixed same-instance destination; credentials never go in the URL.
-    @objc func openSecurityManagement(_ call: CAPPluginCall) {
-        guard let ticket = call.getString("ticket"),
-              ticket.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil,
+    /// Rejects the call and returns nil when there is none.
+    private func securityManagementURL(_ call: CAPPluginCall, state: String? = nil) -> URL? {
+        guard let ticket = call.getString("ticket"), DeepLinks.isHex64(ticket),
               let active = activeServer, let base = URL(string: active.url),
               base.scheme == "https",
               var target = URLComponents(string: Self.originKey(base)) else {
             call.reject("A secure server and valid management ticket are required.")
-            return
+            return nil
         }
         target.path = "/"
         target.queryItems = [URLQueryItem(name: "security_management", value: "1")]
-        target.fragment = "ticket=\(ticket)"
-        guard let url = target.url else { call.reject("Invalid server."); return }
+        target.fragment = "ticket=\(ticket)" + (state.map { "&state=\($0)" } ?? "")
+        guard let url = target.url else { call.reject("Invalid server."); return nil }
+        return url
+    }
+
+    @objc func openSecurityManagement(_ call: CAPPluginCall) {
+        guard let url = securityManagementURL(call) else { return }
         DispatchQueue.main.async {
             guard let presenter = self.bridge?.viewController else {
                 call.reject("Could not open passkey management.")
@@ -387,6 +395,80 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             var top = presenter
             while let next = top.presentedViewController { top = next }
             top.present(SFSafariViewController(url: url), animated: true) { call.resolve() }
+        }
+    }
+
+    /// The open passkey step-up and the page waiting for it. Main queue only.
+    private var stepUp: (id: UUID, state: String, session: ASWebAuthenticationSession, call: CAPPluginCall)?
+
+    /// A passkey step-up for the page: the security page checks the passkey
+    /// and returns over `hasht://step-up`. `ASWebAuthenticationSession`
+    /// delivers that callback to this session alone, so no other app that
+    /// claims the scheme sees it and the user never copies a code. The code is
+    /// useless anyway without the page's own session, and the page must echo
+    /// this request's `state`. Resolves `{ code }`, with null when the user
+    /// cancels; a newer step-up replaces an open one.
+    @objc func runSecurityStepUp(_ call: CAPPluginCall) {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            call.reject("Could not open the passkey check.")
+            return
+        }
+        let state = bytes.map { String(format: "%02x", $0) }.joined()
+        guard let url = securityManagementURL(call, state: state) else { return }
+        DispatchQueue.main.async {
+            self.finishStepUp(nil)
+            let id = UUID()
+            let handler: (URL?, Error?) -> Void = { [weak self] callback, error in
+                // Only the user dismissing the sheet is a cancel; anything
+                // else (no window to present on) is reported as a failure.
+                let failed = callback == nil && error != nil
+                    && (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin
+                DispatchQueue.main.async {
+                    self?.finishStepUp(id, code: callback.flatMap(DeepLinks.stepUpCallback), failed: failed)
+                }
+            }
+            let session: ASWebAuthenticationSession
+            if #available(iOS 17.4, *) {
+                session = ASWebAuthenticationSession(url: url, callback: .customScheme("hasht"), completionHandler: handler)
+            } else {
+                session = ASWebAuthenticationSession(url: url, callbackURLScheme: "hasht", completionHandler: handler)
+            }
+            session.presentationContextProvider = self
+            // The page works from the ticket alone and needs no Safari data.
+            // Ephemeral also skips the system's "wants to use … to Sign In"
+            // alert; passkeys come from the keychain, not browsing data.
+            session.prefersEphemeralWebBrowserSession = true
+            self.stepUp = (id, state, session, call)
+            if !session.start() {
+                self.stepUp = nil
+                call.reject("Could not open the passkey check.")
+            }
+        }
+    }
+
+    /// The page stopped waiting: closes the browser and settles its call.
+    @objc func cancelSecurityStepUp(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.finishStepUp(nil)
+            call.resolve()
+        }
+    }
+
+    /// Settles the open step-up with the callback's code. `id` nil means
+    /// whichever is open, closing its browser; otherwise only that one, so a
+    /// replaced session's late completion is ignored. The session has ended
+    /// either way, so a callback without this request's state is a cancel.
+    private func finishStepUp(_ id: UUID?, code callback: DeepLinks.StepUpCallback? = nil, failed: Bool = false) {
+        guard let current = stepUp, id == nil || current.id == id else { return }
+        stepUp = nil
+        if id == nil { current.session.cancel() }
+        if failed {
+            current.call.reject("Could not open the passkey check.")
+        } else if let callback, callback.state == current.state, let value = callback.code {
+            current.call.resolve(["code": value])
+        } else {
+            current.call.resolve(["code": NSNull()])
         }
     }
 
@@ -890,6 +972,17 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         } else {
             load()
         }
+    }
+}
+
+extension ServerConfigPlugin: ASWebAuthenticationPresentationContextProviding {
+    /// The bridge's window, or the foreground scene's key window while a
+    /// full-screen modal covers it; a detached window would present nowhere.
+    public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        if let window = bridge?.viewController?.view.window { return window }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.keyWindow ?? scene?.windows.first ?? ASPresentationAnchor()
     }
 }
 

@@ -59,6 +59,14 @@ export interface ServerConfigPlugin {
   /** Opens this instance’s security settings in a WebAuthn-capable browser. */
   openSecurityManagement(options: { ticket: string }): Promise<void>;
   openSecuritySettings(options: { userId: string }): Promise<void>;
+  /**
+   * Runs a browser passkey step-up for a `handback: "app"` ticket and resolves
+   * with the code from the page's `hasht://step-up` callback, or null if the
+   * user cancelled. A newer call replaces an open one.
+   */
+  runSecurityStepUp(options: { ticket: string }): Promise<{ code: string | null }>;
+  /** The page gave up waiting: settles an open `runSecurityStepUp` with null. */
+  cancelSecurityStepUp(): Promise<void>;
   /** Paints the status and navigation bars to match a page's resolved theme. */
   setTheme(options: { theme: 'dark' | 'light'; color: string }): Promise<void>;
   /** Back to the wizard without forgetting anything — a dead instance, or an explicit switch. */
