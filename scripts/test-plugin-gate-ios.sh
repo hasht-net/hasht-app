@@ -1,6 +1,5 @@
 #!/bin/sh
-# PluginCallPolicy lives inside ServerConfigPlugin.swift, which needs Capacitor;
-# lift the pure bridge policies out so they compile on the host.
+# Extract the bridge gate and auth context policies to test without Capacitor.
 set -eu
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
@@ -11,8 +10,9 @@ import sys
 source = Path(sys.argv[1]).read_text()
 policy = source[source.index("enum PluginCallPolicy {"):source.index("/// A bridge-free view of the exact origin")]
 auth = Path(sys.argv[2]).read_text()
-context = auth[auth.index("enum NativeAuthContext {"):]
-Path(sys.argv[4]).write_text("import Foundation\n" + policy + context + Path(sys.argv[3]).read_text())
+context_start = auth.index("enum NativeAuthContext {")
+context = auth[context_start:auth.index("\n}", context_start) + 2]
+Path(sys.argv[4]).write_text("import Foundation\n" + policy + context + "\n" + Path(sys.argv[3]).read_text())
 PYTHON
 swiftc -module-cache-path "$out/modules" -o "$out/gate-test" "$out/main.swift"
 "$out/gate-test"

@@ -55,8 +55,10 @@ for (prompt, blocked) in [
         print("FAIL privileged prompt classification")
     }
 }
-func expectAuth(_ activeId: String?, _ origin: String, _ document: String?, _ want: Bool, _ what: String) {
-    let got = NativeAuthContext.matches(serverId: "account-a", activeServerId: activeId,
+func expectAuth(_ activeId: String?, _ origin: String, _ document: String?, _ want: Bool, _ what: String,
+                loadedId: String? = "account-a", generation: UInt64 = 10) {
+    let got = NativeAuthContext.matches(serverId: "account-a", activeServerId: activeId, loadedServerId: loadedId,
+                                       initiatingGeneration: 10, navigationGeneration: generation,
                                        origin: URL(string: origin)!, documentURL: document.flatMap { URL(string: $0) })
     if got != want { failures += 1; print("FAIL auth context \(what): got \(got), want \(want)") }
 }
@@ -69,5 +71,20 @@ expectAuth("account-b", active, active, false, "different account, same origin")
 expectAuth(nil, active, active, false, "no active account")
 expectAuth("account-a", active, nil, false, "no document")
 expectAuth("account-a", "about:blank", "about:blank", false, "no origin")
+expectAuth("account-a", active, active, false, "same-origin reload", generation: 11)
+expectAuth("account-a", active, active, false, "same account reactivated, no commit", loadedId: nil, generation: 11)
+expectAuth("account-a", active, active, false, "old same-origin account still loaded", loadedId: "account-b")
+let pendingCases: [(String?, String?, Bool, String)] = [
+    ("account-a", active, true, "target account committed"),
+    (nil, active, false, "before the target commits"),
+    ("account-b", active, false, "previous same-origin account"),
+    ("account-a", "https://other.example", false, "foreign document"),
+    ("account-a", nil, false, "unknown document")
+]
+for (loadedId, document, want, what) in pendingCases {
+    let got = NativeAuthContext.matchesLoadedServer(serverId: "account-a", loadedServerId: loadedId,
+        origin: URL(string: active)!, documentURL: document.flatMap { URL(string: $0) })
+    if got != want { failures += 1; print("FAIL pending auth context \(what): got \(got), want \(want)") }
+}
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("plugin gate: all passed")

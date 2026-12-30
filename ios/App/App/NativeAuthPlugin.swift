@@ -67,11 +67,21 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
     // MARK: - From the page
 
     @objc func signIn(_ call: CAPPluginCall) {
-        guard let active = serverConfig?.activeServer, let base = URL(string: active.url) else {
+        DispatchQueue.main.async { self.beginSignIn(call) }
+    }
+
+    private func beginSignIn(_ call: CAPPluginCall) {
+        guard let servers = serverConfig, let active = servers.activeServer, let base = URL(string: active.url) else {
             call.reject("No server is selected.")
             return
         }
         let initiatingServerId = active.id
+        let initiatingGeneration = servers.navigationGeneration
+        guard NativeAuthContext.matchesLoadedServer(serverId: initiatingServerId, loadedServerId: servers.loadedServerId,
+                                                    origin: base, documentURL: bridge?.webView?.url) else {
+            call.reject("Sign-in context changed.", "FORBIDDEN")
+            return
+        }
         // The page's Register tab and invite: they only pick the browser's tab
         // and fill its invite field, so a code that isn't one is dropped.
         var query: [URLQueryItem] = []
@@ -98,8 +108,11 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
             switch result {
             case .success(let auth):
                 DispatchQueue.main.async {
-                    guard NativeAuthContext.matches(serverId: initiatingServerId,
-                                                    activeServerId: self?.serverConfig?.activeServer?.id,
+                    guard let servers = self?.serverConfig,
+                          NativeAuthContext.matches(serverId: initiatingServerId, activeServerId: servers.activeServer?.id,
+                                                    loadedServerId: servers.loadedServerId,
+                                                    initiatingGeneration: initiatingGeneration,
+                                                    navigationGeneration: servers.navigationGeneration,
                                                     origin: base, documentURL: self?.bridge?.webView?.url) else {
                         call.reject("Sign-in context changed.", "FORBIDDEN")
                         return
@@ -121,8 +134,9 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
 
     @objc func takePendingAuth(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            guard let active = self.serverConfig?.activeServer, let base = URL(string: active.url),
-                  NativeAuthContext.matchesOrigin(base, documentURL: self.bridge?.webView?.url) else {
+            guard let servers = self.serverConfig, let active = servers.activeServer, let base = URL(string: active.url),
+                  NativeAuthContext.matchesLoadedServer(serverId: active.id, loadedServerId: servers.loadedServerId,
+                                                        origin: base, documentURL: self.bridge?.webView?.url) else {
                 call.reject("Sign-in context changed.", "FORBIDDEN")
                 return
             }
@@ -397,8 +411,14 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
 }
 
 enum NativeAuthContext {
-    static func matches(serverId: String, activeServerId: String?, origin: URL, documentURL: URL?) -> Bool {
-        serverId == activeServerId && matchesOrigin(origin, documentURL: documentURL)
+    static func matches(serverId: String, activeServerId: String?, loadedServerId: String?,
+                        initiatingGeneration: UInt64, navigationGeneration: UInt64, origin: URL, documentURL: URL?) -> Bool {
+        serverId == activeServerId && initiatingGeneration == navigationGeneration
+            && matchesLoadedServer(serverId: serverId, loadedServerId: loadedServerId, origin: origin, documentURL: documentURL)
+    }
+
+    static func matchesLoadedServer(serverId: String, loadedServerId: String?, origin: URL, documentURL: URL?) -> Bool {
+        serverId == loadedServerId && matchesOrigin(origin, documentURL: documentURL)
     }
 
     static func matchesOrigin(_ origin: URL, documentURL: URL?) -> Bool {

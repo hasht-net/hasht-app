@@ -276,6 +276,7 @@ public class NativeAuthPlugin extends Plugin {
             @Override
             public void signedIn(JSObject auth) {
                 if (!initiatingServerId.equals(ServerConfigPlugin.activeServerId(getContext()))
+                    || !hasLaunchServer(initiatingServerId)
                     || !PluginCallGate.allowsDocument(base, getBridge().getWebView().getUrl())) {
                     call.reject("Sign-in context changed.", "FORBIDDEN");
                     return;
@@ -303,7 +304,7 @@ public class NativeAuthPlugin extends Plugin {
     public void takePendingAuth(PluginCall call) {
         main.post(() -> {
             JSONObject active = ServerConfigPlugin.activeServer(getContext());
-            if (active == null || !PluginCallGate.allowsDocument(
+            if (active == null || !hasLaunchServer(active.optString("id")) || !PluginCallGate.allowsDocument(
                 active.optString("url"), getBridge().getWebView().getUrl())) {
                 call.reject("Sign-in context changed.", "FORBIDDEN");
                 return;
@@ -313,6 +314,12 @@ public class NativeAuthPlugin extends Plugin {
             result.put("auth", auth != null ? auth : JSONObject.NULL);
             call.resolve(result);
         });
+    }
+
+    private boolean hasLaunchServer(String serverId) {
+        if (!(getActivity() instanceof MainActivity) || serverId.isEmpty()) return false;
+        JSONObject launchEntry = ((MainActivity) getActivity()).launchEntry();
+        return launchEntry != null && serverId.equals(launchEntry.optString("id"));
     }
 
     // --- Deep links

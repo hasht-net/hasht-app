@@ -145,6 +145,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private var accountScript: WKUserScript?
+    private var accountScriptServerId: String?
     private var awaitingSavedServer = false
     private var pendingLink: DeepLinks.Target?
 
@@ -566,6 +567,31 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         return (entry.id, entry.url)
     }
 
+    private(set) var navigationGeneration: UInt64 = 0
+    private(set) var loadedServerId: String?
+    private var provisionalAccount: (navigation: WKNavigation, serverId: String?, generation: UInt64)?
+
+    private func invalidateLoadedServer() {
+        loadedServerId = nil
+        navigationGeneration &+= 1
+    }
+
+    func accountNavigationStarted(_ navigation: WKNavigation?) {
+        provisionalAccount = navigation.map { ($0, accountScriptServerId, navigationGeneration) }
+    }
+
+    func accountNavigationCommitted(_ navigation: WKNavigation?, url: URL?) {
+        let account = provisionalAccount
+        if let account = account, account.navigation === navigation { provisionalAccount = nil }
+        let generation = navigationGeneration
+        invalidateLoadedServer()
+        guard let account = account, account.navigation === navigation, account.generation == generation,
+              let active = activeServer, let base = URL(string: active.url),
+              NativeAuthContext.matchesLoadedServer(serverId: active.id, loadedServerId: account.serverId,
+                                                    origin: base, documentURL: url) else { return }
+        loadedServerId = active.id
+    }
+
     var activePushKey: String? {
         guard let entry = servers.first(where: { $0.id == activeId }), let url = URL(string: entry.url) else { return nil }
         return entry.legacySession == true ? Self.originKey(url) : entry.id
@@ -584,6 +610,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
     func installAccountSession(in webView: WKWebView) {
+        accountScriptServerId = nil
         guard let removedAccounts else { return }
         guard let entry = servers.first(where: { $0.id == activeId }), let url = URL(string: entry.url),
               let script = Self.accountSessionScript,
@@ -609,6 +636,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         controller.addUserScript(installed)
         others.forEach { controller.addUserScript($0) }
         accountScript = installed
+        accountScriptServerId = entry.id
     }
 
     /// Adds without loading, so a sign-in can finish before the webview moves.
@@ -630,8 +658,13 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Makes `id` active and loads it — at `url` if given, e.g. the message a
     /// tapped notification is about.
     func activate(_ id: String, loading url: String? = nil, fromPicker: Bool = false) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.activate(id, loading: url, fromPicker: fromPicker) }
+            return
+        }
         attachmentGeneration.invalidate()
         guard let entry = servers.first(where: { $0.id == id }) else { return }
+        invalidateLoadedServer()
         activeId = id
         load(url ?? entry.url, fromPicker: fromPicker)
     }
@@ -652,14 +685,14 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func connect(_ call: CAPPluginCall) {
         guard requirePicker(call) else { return }
-        attachmentGeneration.invalidate()
-        guard let id = call.getString("id"), let entry = servers.first(where: { $0.id == id }) else {
-            call.reject("unknown server")
-            return
+        DispatchQueue.main.async {
+            guard let id = call.getString("id"), self.hasServer(id) else {
+                call.reject("unknown server")
+                return
+            }
+            self.activate(id, fromPicker: true)
+            call.resolve()
         }
-        activeId = id
-        load(entry.url, fromPicker: true)
-        call.resolve()
     }
 
     @objc func remove(_ call: CAPPluginCall) {
@@ -687,6 +720,11 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             Task { @MainActor in await push.unregister(origin: pushKey) }
         }
         DispatchQueue.main.async {
+            if self.activeId == id {
+                ShareSession.save(nil)
+                self.invalidateLoadedServer()
+                self.activeId = nil
+            }
             let cleanupId = UUID()
             let cleanup = AccountRemoval(origin: origin, key: key) { self.cleanups.removeValue(forKey: cleanupId) }
             self.cleanups[cleanupId] = cleanup
@@ -694,10 +732,6 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         if ShareSession.load()?.origin == origin && ShareSession.load()?.username == entry.username { ShareSession.save(nil) }
         if defaultId == id { defaultId = nil }
-        if activeId == id {
-            ShareSession.save(nil)
-            activeId = nil
-        }
         call.resolve()
     }
 
@@ -920,10 +954,12 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     /// The frontend drives this from its own UI — the shell deliberately shows
     /// no server-switching control of its own.
     func returnToWizard() {
-        ShareSession.save(nil)
-        activeId = nil
         DispatchQueue.main.async { [weak self] in
-            guard let self, let local = self.bridge?.config.serverURL else { return }
+            guard let self else { return }
+            ShareSession.save(nil)
+            self.invalidateLoadedServer()
+            self.activeId = nil
+            guard let local = self.bridge?.config.serverURL else { return }
             self.start(local, fromPicker: false)
         }
     }
@@ -937,7 +973,11 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             launchLoad = (url, fromPicker)
             return
         }
-        DispatchQueue.main.async { [weak self] in self?.start(url, fromPicker: fromPicker) }
+        let serverId = activeId
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.activeId == serverId else { return }
+            self.start(url, fromPicker: fromPicker)
+        }
     }
 
     /// Loads asked for while the bridge is being built (the saved server, a
@@ -961,8 +1001,9 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let webView = bridge?.webView else { return }
         loadGeneration += 1
         let generation = loadGeneration
+        let serverId = activeId
         let load = { [weak self, weak webView] in
-            guard let self, let webView, self.loadGeneration == generation else { return }
+            guard let self, let webView, self.loadGeneration == generation, self.activeId == serverId else { return }
             self.installAccountSession(in: webView)
             if fromPicker { (self.bridge?.viewController as? MainViewController)?.quietNextLoad() }
             webView.load(URLRequest(url: url))
