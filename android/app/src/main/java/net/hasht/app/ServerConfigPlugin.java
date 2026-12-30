@@ -981,6 +981,14 @@ public class ServerConfigPlugin extends Plugin {
         });
     }
 
+    /** A minimized Custom Tab resumes the app without delivering an activity result. */
+    @Override
+    protected void handleOnResume() {
+        BrowserStepUp.Request waiting = stepUps.waitingCustomTab();
+        if (waiting == null) return;
+        main.postDelayed(() -> stepUps.onTabClosed(waiting, null), 1000);
+    }
+
     @PluginMethod
     public void openSecuritySettings(PluginCall call) {
         String userId = call.getString("userId");

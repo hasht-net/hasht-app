@@ -229,14 +229,11 @@ public class NativeAuthPlugin extends Plugin {
         handleIntent(intent);
     }
 
-    /**
-     * A Custom Tab opened before its activity result key was persisted can
-     * only be detected on resume if no callback arrived.
-     */
+    /** A minimized Custom Tab resumes the app without delivering an activity result. */
     @Override
     protected void handleOnResume() {
         final Handoff handoff = current;
-        if (handoff == null || !handoff.inBrowser || handoff.browserKey != null || handoff.viaAuthTab) return;
+        if (handoff == null || !handoff.inBrowser || handoff.viaAuthTab) return;
         main.postDelayed(() -> {
             if (current == handoff && handoff.inBrowser) finish(handoff, h -> h.outcome.cancelled());
         }, 1000);

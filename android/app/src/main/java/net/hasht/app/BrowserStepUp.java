@@ -28,9 +28,13 @@ final class BrowserStepUp {
         return current;
     }
 
+    Request waitingCustomTab() {
+        return current != null && !current.viaAuthTab ? current : null;
+    }
+
     void onLink(DeepLinks.StepUpCallback callback) {
-        Request request = current;
-        if (request != null && !request.viaAuthTab && request.matches(callback)) {
+        Request request = waitingCustomTab();
+        if (request != null && request.matches(callback)) {
             finish(request, callback.code);
         }
     }

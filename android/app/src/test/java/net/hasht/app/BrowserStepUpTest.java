@@ -1,6 +1,8 @@
 package net.hasht.app;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -63,6 +65,34 @@ public class BrowserStepUpTest {
         stepUps.onLink(code(FIRST));
         stepUps.onTabClosed(current, null);
         assertEquals(Collections.singletonList(CODE), first);
+    }
+
+    @Test public void resumeCancelsMinimizedCustomTab() {
+        BrowserStepUp.Request request = stepUps.start(FIRST, false, first::add);
+        BrowserStepUp.Request waiting = stepUps.waitingCustomTab();
+        assertSame(request, waiting);
+
+        stepUps.onTabClosed(waiting, null);
+        assertEquals(Collections.singletonList(null), first);
+        assertNull(stepUps.waitingCustomTab());
+    }
+
+    @Test public void delayedResumeCannotCancelReplacementCustomTab() {
+        stepUps.start(FIRST, false, first::add);
+        BrowserStepUp.Request waiting = stepUps.waitingCustomTab();
+        BrowserStepUp.Request next = stepUps.start(SECOND, false, second::add);
+
+        stepUps.onTabClosed(waiting, null);
+        assertEquals(Collections.singletonList(null), first);
+        assertTrue(second.isEmpty());
+        assertSame(next, stepUps.waitingCustomTab());
+        stepUps.onLink(code(SECOND));
+        assertEquals(Collections.singletonList(CODE), second);
+    }
+
+    @Test public void resumeDoesNotCancelAuthTab() {
+        stepUps.start(FIRST, true, first::add);
+        assertNull(stepUps.waitingCustomTab());
     }
 
     @Test public void onlyCurrentAuthTabResultCanCancelAndLinksCannotSettleIt() {
