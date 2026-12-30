@@ -22,17 +22,21 @@ class HashtWebViewClient extends BridgeWebViewClient {
     private final boolean injectTapStyle;
 
     private final HashtWebChromeClient chrome;
+    private final MainDocument document;
 
-    HashtWebViewClient(Bridge bridge, LoadRecovery recovery, boolean injectTapStyle, HashtWebChromeClient chrome) {
+    HashtWebViewClient(Bridge bridge, LoadRecovery recovery, boolean injectTapStyle, HashtWebChromeClient chrome,
+                       MainDocument document) {
         super(bridge);
         this.bridge = bridge;
         this.recovery = recovery;
         this.injectTapStyle = injectTapStyle;
         this.chrome = chrome;
+        this.document = document;
     }
 
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+        document.navigatingTo(url);
         chrome.pageStarted(url);
         super.onPageStarted(view, url, favicon);
         recovery.started(url);
@@ -143,7 +147,11 @@ class HashtWebViewClient extends BridgeWebViewClient {
     @Override
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
         Uri url = request.getUrl();
-        if (!LinkOpener.leavesApp(url, Uri.parse(bridge.getAppUrl()))) return super.shouldOverrideUrlLoading(view, request);
+        if (!LinkOpener.leavesApp(url, Uri.parse(bridge.getAppUrl()))) {
+            boolean handled = super.shouldOverrideUrlLoading(view, request);
+            if (!handled && request.isForMainFrame()) document.navigatingTo(url.toString());
+            return handled;
+        }
         // Server-side redirects stay in the webview so an instance can bounce
         // through its own SSO; only a navigation the page started is a "link".
         if (request.isForMainFrame() && !request.isRedirect()) {
@@ -159,6 +167,7 @@ class HashtWebViewClient extends BridgeWebViewClient {
         // to an external app. The bridge isn't injected there (its origin rules
         // and document-start script are the instance's), and Capacitor's local
         // server refuses its proxy routes on other origins.
+        if (request.isForMainFrame()) document.navigatingTo(url.toString());
         return false;
     }
 }

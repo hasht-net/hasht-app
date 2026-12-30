@@ -16,8 +16,14 @@ public class PluginCallGateTest {
             assertFalse(plugin, PluginCallGate.allows(true, plugin, "get"));
         }
         assertFalse(PluginCallGate.allows(true, "Keyboard", "setResizeMode"));
-        assertTrue(PluginCallGate.allows(true, "NativeAuth", "signIn"));
         assertTrue(PluginCallGate.allows(false, "ServerConfig", "list"));
+    }
+
+    @Test public void nativeAuthCannotUseTheGenericReplyChannel() {
+        for (boolean instance : new boolean[] { true, false }) {
+            assertFalse(PluginCallGate.allows(instance, "NativeAuth", "signIn"));
+            assertFalse(PluginCallGate.allows(instance, "NativeAuth", "takePendingAuth"));
+        }
     }
 
     @Test public void retainsAppVersionButDoesNotExposeIncomingLinks() {

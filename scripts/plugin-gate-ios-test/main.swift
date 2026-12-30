@@ -38,6 +38,9 @@ for plugin in ["WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "B
     expect(v(plugin, "get", origin: active), .restricted, "instance \(plugin)")
 }
 expect(v("Console", "log", origin: "capacitor://localhost"), .allow, "picker console")
+expect(v("NativeAuth", "signIn", origin: active), .restricted, "auth cannot use generic reply delivery")
+expect(v("NativeAuth", "takePendingAuth", origin: active), .restricted, "pending auth cannot use generic reply delivery")
+expect(v("NativeAuth", "signIn", origin: "capacitor://localhost"), .restricted, "picker cannot use generic auth")
 expect(v("NativeAuth", "signIn", main: false, origin: active), .wrongFrame, "same-origin iframe")
 expect(v("NativeAuth", "signIn", origin: "https://idp.example"), .wrongFrame, "SSO page")
 expect(v("NativePush", "register", origin: active, active: nil), .wrongFrame, "no active server")
@@ -74,6 +77,21 @@ expectAuth("account-a", "about:blank", "about:blank", false, "no origin")
 expectAuth("account-a", active, active, false, "same-origin reload", generation: 11)
 expectAuth("account-a", active, active, false, "same account reactivated, no commit", loadedId: nil, generation: 11)
 expectAuth("account-a", active, active, false, "old same-origin account still loaded", loadedId: "account-b")
+let replyCases: [(String, Bool, String, String?, Bool)] = [
+    ("signIn", true, active, active, true),
+    ("takePendingAuth", true, active, active, true),
+    ("signIn", false, active, active, false),
+    ("takePendingAuth", true, "https://sso.example", active, false),
+    ("takePendingAuth", true, active + ":8443", active, false),
+    ("takePendingAuth", true, active, nil, false),
+    ("other", true, active, active, false)
+]
+for (method, main, origin, activeOrigin, want) in replyCases {
+    if NativeAuthContext.acceptsReply(method: method, mainFrame: main, origin: origin, activeOrigin: activeOrigin) != want {
+        failures += 1
+        print("FAIL auth reply channel: \(method), main=\(main), origin=\(origin)")
+    }
+}
 let pendingCases: [(String?, String?, Bool, String)] = [
     ("account-a", active, true, "target account committed"),
     (nil, active, false, "before the target commits"),

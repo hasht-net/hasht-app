@@ -66,8 +66,21 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
 
     // MARK: - From the page
 
-    @objc func signIn(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { self.beginSignIn(call) }
+    func handleDocumentCall(method: String, options: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        // WebKit owns the reply promise in the sending document.
+        guard let call = CAPPluginCall(callbackId: "", methodName: method, options: options, success: { result, _ in
+            reply(["data": result?.data ?? [:]], nil)
+        }, error: { error in
+            reply(["error": ["message": error?.message ?? "Native sign-in failed.", "code": error?.code ?? "FAILED"]], nil)
+        }) else {
+            reply(nil, "Could not start native sign-in.")
+            return
+        }
+        switch method {
+        case "signIn": beginSignIn(call)
+        case "takePendingAuth": takePendingAuth(call)
+        default: call.unimplemented()
+        }
     }
 
     private func beginSignIn(_ call: CAPPluginCall) {
@@ -132,17 +145,15 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
         DispatchQueue.main.async { self.pendingAuth.removeValue(forKey: id) }
     }
 
-    @objc func takePendingAuth(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            guard let servers = self.serverConfig, let active = servers.activeServer, let base = URL(string: active.url),
-                  NativeAuthContext.matchesLoadedServer(serverId: active.id, loadedServerId: servers.loadedServerId,
-                                                        origin: base, documentURL: self.bridge?.webView?.url) else {
-                call.reject("Sign-in context changed.", "FORBIDDEN")
-                return
-            }
-            let auth = self.pendingAuth.removeValue(forKey: active.id)
-            call.resolve(["auth": auth ?? NSNull()])
+    private func takePendingAuth(_ call: CAPPluginCall) {
+        guard let servers = serverConfig, let active = servers.activeServer, let base = URL(string: active.url),
+              NativeAuthContext.matchesLoadedServer(serverId: active.id, loadedServerId: servers.loadedServerId,
+                                                    origin: base, documentURL: bridge?.webView?.url) else {
+            call.reject("Sign-in context changed.", "FORBIDDEN")
+            return
         }
+        let auth = pendingAuth.removeValue(forKey: active.id)
+        call.resolve(["auth": auth ?? NSNull()])
     }
 
     // MARK: - From hasht://signin
@@ -411,6 +422,10 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
 }
 
 enum NativeAuthContext {
+    static func acceptsReply(method: String, mainFrame: Bool, origin: String, activeOrigin: String?) -> Bool {
+        mainFrame && activeOrigin == origin && (method == "signIn" || method == "takePendingAuth")
+    }
+
     static func matches(serverId: String, activeServerId: String?, loadedServerId: String?,
                         initiatingGeneration: UInt64, navigationGeneration: UInt64, origin: URL, documentURL: URL?) -> Bool {
         serverId == activeServerId && initiatingGeneration == navigationGeneration

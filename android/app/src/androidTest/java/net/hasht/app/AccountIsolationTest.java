@@ -94,12 +94,13 @@ public class AccountIsolationTest {
         @JavascriptInterface public void finish(String value) { this.value = value; ready.countDown(); }
     }
 
-    private static String load(WebView web, JSONObject entry, String script, String expression) throws Exception {
+    private String load(WebView web, JSONObject entry, String script, String expression) throws Exception {
         Result result = new Result();
         String html = "<!doctype html><html><head><script>" + script
             + ";Result.finish(JSON.stringify((()=>{" + "return eval(" + JSONObject.quote(expression) + ");})()));</script></head><body></body></html>";
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            web.addJavascriptInterface(new MainActivity.AccountContext(entry), "HashtAccount");
+            MainActivity.AccountContext account = new MainActivity.AccountContext(context, entry);
+            web.addJavascriptInterface(new MainActivity.GuardedAccount(web, new MainDocument(ORIGIN), account), "HashtAccount");
             web.addJavascriptInterface(result, "Result");
             web.loadDataWithBaseURL(ORIGIN, html, "text/html", "UTF-8", null);
         });

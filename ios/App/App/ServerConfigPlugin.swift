@@ -1071,8 +1071,9 @@ extension UIColor {
 /// Checked against the sending frame, which a page can't forge, rather than
 /// `webView.url`, which already names the next page while the last one's
 /// calls are still queued.
-final class PluginCallGate: NSObject, WKScriptMessageHandler {
+final class PluginCallGate: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     private static let name = "bridge"
+    private static let authName = "hashtNativeAuth"
 
     private let capacitor: WebViewDelegationHandler
     // The bridge owns the content controller that retains this gate.
@@ -1091,7 +1092,27 @@ final class PluginCallGate: NSObject, WKScriptMessageHandler {
     static func install(in bridge: CapacitorBridge, pickerOrigins: Set<String>, activeOrigin: @escaping () -> String?) {
         let controller = bridge.webViewDelegationHandler.contentController
         controller.removeScriptMessageHandler(forName: name)
-        controller.add(PluginCallGate(bridge: bridge, pickerOrigins: pickerOrigins, activeOrigin: activeOrigin), name: name)
+        let gate = PluginCallGate(bridge: bridge, pickerOrigins: pickerOrigins, activeOrigin: activeOrigin)
+        controller.add(gate, name: name)
+        controller.addScriptMessageHandler(gate, contentWorld: .page, name: authName)
+        if let url = Bundle.main.url(forResource: "native-auth", withExtension: "js", subdirectory: "public/native"),
+           let script = try? String(contentsOf: url, encoding: .utf8) {
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        let frame = message.frameInfo
+        guard message.name == Self.authName, let body = message.body as? [String: Any],
+              let method = body["method"] as? String,
+              NativeAuthContext.acceptsReply(method: method, mainFrame: frame.isMainFrame,
+                                             origin: Self.originKey(frame.securityOrigin), activeOrigin: activeOrigin()),
+              let plugin = bridge?.plugin(withName: "NativeAuth") as? NativeAuthPlugin else {
+            replyHandler(["error": ["message": "Native sign-in is not available here.", "code": "FORBIDDEN"]], nil)
+            return
+        }
+        plugin.handleDocumentCall(method: method, options: body["options"] as? [String: Any] ?? [:], reply: replyHandler)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -1151,7 +1172,7 @@ enum PluginCallPolicy {
     static let pickerOnly: Set<String> = ["list", "add", "remove", "rename", "setDefault", "connect", "probe"]
     private static let blocked: Set<String> = ["WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "Browser"]
     private static let instancePlugins: Set<String> = [
-        "ServerConfig", "NativeAuth", "NativePush", "AppShortcuts", "CallCapture", "ScreenAwake"
+        "ServerConfig", "NativePush", "AppShortcuts", "CallCapture", "ScreenAwake"
     ]
 
     enum Verdict: Equatable { case allow, unknownPlugin, wrongFrame, pickerOnly, restricted }
@@ -1172,6 +1193,7 @@ enum PluginCallPolicy {
             guard isRegistered(pluginId) else { return .unknownPlugin }
         }
         guard fromPicker || (mainFrame && activeOrigin != nil && origin == activeOrigin) else { return .wrongFrame }
+        if type == "message", pluginId == "NativeAuth" { return .restricted }
         if type == "message", pluginId == "ServerConfig", let method, pickerOnly.contains(method), !fromPicker {
             return .pickerOnly
         }

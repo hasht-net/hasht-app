@@ -15,12 +15,15 @@ public class MainActivity extends BridgeActivity {
      */
     private org.json.JSONObject launchEntry;
     private String launchOrigin;
+    private MainDocument mainDocument;
     /** Whether the tap-highlight style runs at document start; else HashtWebViewClient adds it. */
     private boolean tapStyleAtStart;
 
     org.json.JSONObject launchEntry() {
         return launchEntry;
     }
+
+    MainDocument mainDocument() { return mainDocument; }
 
     @Override
     protected void load() {
@@ -101,7 +104,7 @@ public class MainActivity extends BridgeActivity {
                 // Falls back to the interface, which checks the page's origin itself.
             }
         }
-        webView.addJavascriptInterface(new GuardedAccount(webView, account), "HashtAccount");
+        webView.addJavascriptInterface(new GuardedAccount(webView, mainDocument, account), "HashtAccount");
     }
 
     static final class AccountContext {
@@ -117,7 +120,6 @@ public class MainActivity extends BridgeActivity {
             storageKey = entry.optBoolean("legacySession") ? "chat_auth" : "hasht.account." + id + ".auth";
         }
 
-        /** The same getters the JavaScript interface had, so account-session.js reads either. */
         String script() {
             String q = org.json.JSONObject.quote(origin);
             return "(function () {"
@@ -137,37 +139,32 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * WebViews without document-start scripts. An interface can't tell which
-     * frame calls it, so this withholds the account only while the main frame
-     * is known to be elsewhere. When that can't be told it answers anyway:
-     * account-session.js checks its own frame's origin, and an empty answer
-     * would leave the instance reading the shared legacy key.
+     * frame calls it, so only the tracked top-level document can be verified.
      */
     public static final class GuardedAccount {
         private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         private final android.webkit.WebView webView;
-        private final AccountContext account;
+        private final MainDocument document;
+        private final String context;
 
-        GuardedAccount(android.webkit.WebView webView, AccountContext account) {
+        GuardedAccount(android.webkit.WebView webView, MainDocument document, AccountContext account) {
             this.webView = webView;
-            this.account = account;
+            this.document = document;
+            context = new com.getcapacitor.JSObject().put("origin", account.origin).put("id", account.id)
+                .put("storageKey", account.storageKey).put("removedKeys", account.removedKeys).toString();
         }
 
         /** Called on WebView's JavaBridge thread, so the main thread is free to answer. */
-        private boolean elsewhere() {
-            java.util.concurrent.FutureTask<String> url = new java.util.concurrent.FutureTask<>(webView::getUrl);
-            main.post(url);
+        @android.webkit.JavascriptInterface public String getContext() {
+            java.util.concurrent.FutureTask<Boolean> verified = new java.util.concurrent.FutureTask<>(
+                () -> document.allowsAccountSetup(webView.getUrl()));
+            if (!main.post(verified)) return "";
             try {
-                String current = url.get(1, java.util.concurrent.TimeUnit.SECONDS);
-                return current != null && !account.origin.equals(ServerConfigPlugin.originKey(android.net.Uri.parse(current)));
+                return verified.get(1, java.util.concurrent.TimeUnit.SECONDS) ? context : "";
             } catch (Exception e) {
-                return false;
+                return "";
             }
         }
-
-        @android.webkit.JavascriptInterface public String getRemovedStorageKeys() { return elsewhere() ? "[]" : account.removedKeys; }
-        @android.webkit.JavascriptInterface public String getOrigin() { return elsewhere() ? "" : account.origin; }
-        @android.webkit.JavascriptInterface public String getAccountID() { return elsewhere() ? "" : account.id; }
-        @android.webkit.JavascriptInterface public String getStorageKey() { return elsewhere() ? "" : account.storageKey; }
     }
 
     @Override
@@ -184,6 +181,7 @@ public class MainActivity extends BridgeActivity {
         launchEntry = ServerConfigPlugin.activeServer(this);
         launchOrigin = launchEntry == null ? null
             : ServerConfigPlugin.originKey(android.net.Uri.parse(launchEntry.optString("url")));
+        mainDocument = new MainDocument(launchOrigin);
         config = ServerConfigPlugin.runtimeConfig(this, launchEntry);
         registerPlugin(ServerConfigPlugin.class);
         registerPlugin(CallSessionPlugin.class);
@@ -204,7 +202,7 @@ public class MainActivity extends BridgeActivity {
         getBridge().getWebView().setWebChromeClient(chrome);
         ServerConfigPlugin.applySavedTheme(this, getBridge().getWebView(), getBridge().getConfig().getServerUrl() != null);
         loadRecovery = new LoadRecovery(this, getBridge().getWebView(), launchOrigin);
-        getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery, !tapStyleAtStart, chrome));
+        getBridge().setWebViewClient(new HashtWebViewClient(getBridge(), loadRecovery, !tapStyleAtStart, chrome, mainDocument));
         if (HashtWebViewClient.holdAfterCrash) {
             HashtWebViewClient.holdAfterCrash = false;
             // Still in this task, before the bridge's first load can commit.
@@ -275,6 +273,7 @@ public class MainActivity extends BridgeActivity {
     void destroyWebView() {
         if (webViewDestroyed || getBridge() == null) return;
         webViewDestroyed = true;
+        mainDocument.navigatingTo(null);
         // The WebView, not the foreground service, owns WebRTC capture.
         WebView view = getBridge().getWebView();
         if (view.getParent() instanceof android.view.ViewGroup) {
