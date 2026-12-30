@@ -137,10 +137,7 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * WebViews without document-start scripts. An interface can't tell which
-     * frame calls it, so this withholds the account only while the main frame
-     * is known to be elsewhere. When that can't be told it answers anyway:
-     * account-session.js checks its own frame's origin, and an empty answer
-     * would leave the instance reading the shared legacy key.
+     * frame calls it, so this can only verify the top-level document's origin.
      */
     public static final class GuardedAccount {
         private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -158,9 +155,9 @@ public class MainActivity extends BridgeActivity {
             main.post(url);
             try {
                 String current = url.get(1, java.util.concurrent.TimeUnit.SECONDS);
-                return current != null && !account.origin.equals(ServerConfigPlugin.originKey(android.net.Uri.parse(current)));
+                return current == null || !account.origin.equals(ServerConfigPlugin.originKey(android.net.Uri.parse(current)));
             } catch (Exception e) {
-                return false;
+                return true;
             }
         }
 

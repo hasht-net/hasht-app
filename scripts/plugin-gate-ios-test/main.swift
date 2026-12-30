@@ -55,5 +55,19 @@ for (prompt, blocked) in [
         print("FAIL privileged prompt classification")
     }
 }
+func expectAuth(_ activeId: String?, _ origin: String, _ document: String?, _ want: Bool, _ what: String) {
+    let got = NativeAuthContext.matches(serverId: "account-a", activeServerId: activeId,
+                                       origin: URL(string: origin)!, documentURL: document.flatMap { URL(string: $0) })
+    if got != want { failures += 1; print("FAIL auth context \(what): got \(got), want \(want)") }
+}
+expectAuth("account-a", active, "https://CHAT.EXAMPLE.COM:443/chat?view=1", true, "same origin")
+expectAuth("account-a", active + ":8443", active + ":8443/chat", true, "matching non-default port")
+expectAuth("account-a", active, active + ":8443/chat", false, "different port")
+expectAuth("account-a", active, "http://chat.example.com:443/chat", false, "different scheme")
+expectAuth("account-a", active, "https://chat.example.com.example.org", false, "different host")
+expectAuth("account-b", active, active, false, "different account, same origin")
+expectAuth(nil, active, active, false, "no active account")
+expectAuth("account-a", active, nil, false, "no document")
+expectAuth("account-a", "about:blank", "about:blank", false, "no origin")
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("plugin gate: all passed")

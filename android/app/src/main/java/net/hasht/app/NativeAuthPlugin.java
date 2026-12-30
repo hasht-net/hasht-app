@@ -250,6 +250,8 @@ public class NativeAuthPlugin extends Plugin {
             call.reject("No server is selected.");
             return;
         }
+        String initiatingServerId = active.optString("id");
+        String base = active.optString("url");
         String invite = call.getString("invite");
         final String validInvite = invite != null && invite.matches("[A-Za-z0-9]{1,32}") ? invite : null;
         final boolean register = Boolean.TRUE.equals(call.getBoolean("register", false));
@@ -262,9 +264,9 @@ public class NativeAuthPlugin extends Plugin {
                 prefillVisibility(call.getString("birthdayVisibility")))
             : null;
         // The user just tapped Sign in on this server's own page: nothing to confirm.
-        run(active.optString("url"), false, handoff -> {
+        run(base, false, handoff -> {
             handoff.kind = KIND_SIGN_IN;
-            handoff.serverId = active.optString("id");
+            handoff.serverId = initiatingServerId;
             handoff.invite = validInvite;
             handoff.register = register;
             handoff.username = username;
@@ -273,6 +275,11 @@ public class NativeAuthPlugin extends Plugin {
         }, new Outcome() {
             @Override
             public void signedIn(JSObject auth) {
+                if (!initiatingServerId.equals(ServerConfigPlugin.activeServerId(getContext()))
+                    || !PluginCallGate.allowsDocument(base, getBridge().getWebView().getUrl())) {
+                    call.reject("Sign-in context changed.", "FORBIDDEN");
+                    return;
+                }
                 JSObject result = new JSObject();
                 result.put("auth", auth);
                 call.resolve(result);
@@ -294,11 +301,18 @@ public class NativeAuthPlugin extends Plugin {
 
     @PluginMethod
     public void takePendingAuth(PluginCall call) {
-        JSONObject active = ServerConfigPlugin.activeServer(getContext());
-        JSObject auth = active == null ? null : pendingAuth.remove(active.optString("id"));
-        JSObject result = new JSObject();
-        result.put("auth", auth != null ? auth : JSONObject.NULL);
-        call.resolve(result);
+        main.post(() -> {
+            JSONObject active = ServerConfigPlugin.activeServer(getContext());
+            if (active == null || !PluginCallGate.allowsDocument(
+                active.optString("url"), getBridge().getWebView().getUrl())) {
+                call.reject("Sign-in context changed.", "FORBIDDEN");
+                return;
+            }
+            JSObject auth = pendingAuth.remove(active.optString("id"));
+            JSObject result = new JSObject();
+            result.put("auth", auth != null ? auth : JSONObject.NULL);
+            call.resolve(result);
+        });
     }
 
     // --- Deep links

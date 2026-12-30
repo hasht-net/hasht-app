@@ -1,16 +1,18 @@
 #!/bin/sh
 # PluginCallPolicy lives inside ServerConfigPlugin.swift, which needs Capacitor;
-# lift just the policy out so it compiles on the host.
+# lift the pure bridge policies out so they compile on the host.
 set -eu
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-python3 - ios/App/App/ServerConfigPlugin.swift scripts/plugin-gate-ios-test/main.swift "$out/main.swift" <<'PYTHON'
+python3 - ios/App/App/ServerConfigPlugin.swift ios/App/App/NativeAuthPlugin.swift scripts/plugin-gate-ios-test/main.swift "$out/main.swift" <<'PYTHON'
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
 policy = source[source.index("enum PluginCallPolicy {"):source.index("/// A bridge-free view of the exact origin")]
-Path(sys.argv[3]).write_text("import Foundation\n" + policy + Path(sys.argv[2]).read_text())
+auth = Path(sys.argv[2]).read_text()
+context = auth[auth.index("enum NativeAuthContext {"):]
+Path(sys.argv[4]).write_text("import Foundation\n" + policy + context + Path(sys.argv[3]).read_text())
 PYTHON
 swiftc -module-cache-path "$out/modules" -o "$out/gate-test" "$out/main.swift"
 "$out/gate-test"
