@@ -371,8 +371,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
     /// A fixed same-instance destination; credentials never go in the URL.
     /// Rejects the call and returns nil when there is none.
     private func securityManagementURL(_ call: CAPPluginCall, state: String? = nil) -> URL? {
-        guard let ticket = call.getString("ticket"),
-              ticket.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil,
+        guard let ticket = call.getString("ticket"), DeepLinks.isHex64(ticket),
               let active = activeServer, let base = URL(string: active.url),
               base.scheme == "https",
               var target = URLComponents(string: Self.originKey(base)) else {

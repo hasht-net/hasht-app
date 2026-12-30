@@ -103,9 +103,12 @@ enum DeepLinks {
         return value("cancelled") == "1" ? StepUpCallback(code: nil, state: state) : nil
     }
 
-    /// Not a regex: ICU's `$` also matches before a trailing newline.
+    /// ASCII only. Not a regex (ICU's `$` also matches before a trailing
+    /// newline) nor `isHexDigit` (which accepts fullwidth digits).
     static func isHex64(_ value: String) -> Bool {
-        value.count == 64 && value.allSatisfy(\.isHexDigit)
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0)
+        }
     }
 
     /// Same shape as `ServerConfigPlugin.originKey`.

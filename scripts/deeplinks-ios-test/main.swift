@@ -87,6 +87,8 @@ check(stepUp("hasht://step-up?cancelled=1") == .init(code: nil, state: nil), "st
 check(stepUp("hasht://step-up?code=\(stepUpCode)&state=\(stepUpState)") == .init(code: stepUpCode, state: stepUpState), "step-up code with state")
 check(stepUp("hasht://step-up?cancelled=1&state=\(stepUpState)") == .init(code: nil, state: stepUpState), "step-up cancel with state")
 check(stepUp("hasht://step-up?code=\(stepUpCode)&state=\(stepUpState)%0A")?.state == nil, "malformed state is dropped")
+check(!DeepLinks.isHex64(String(repeating: "\u{FF10}", count: 64)), "fullwidth digits are not hex")
+check(!DeepLinks.isHex64(stepUpCode + "\n") && DeepLinks.isHex64(stepUpCode.uppercased()), "hex check is exact and case-insensitive")
 for raw in [
     "hasht://step-up?code=123456",
     "hasht://step-up?code=\(stepUpCode)0",

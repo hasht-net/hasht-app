@@ -952,9 +952,11 @@ public class ServerConfigPlugin extends Plugin {
                     if (provider != null) tab.intent.setPackage(provider);
                     tab.launchUrl(getActivity(), target);
                 }
-            } catch (ActivityNotFoundException error) {
+            } catch (RuntimeException error) {
                 stepUpCall = null;
-                call.reject("Install a browser to confirm with a passkey.");
+                stepUpState = null;
+                call.reject(error instanceof ActivityNotFoundException
+                    ? "Install a browser to confirm with a passkey." : "Could not open the passkey check.");
             }
         });
     }
@@ -973,7 +975,7 @@ public class ServerConfigPlugin extends Plugin {
         DeepLinks.StepUpCallback callback = result.resultCode == AuthTabIntent.RESULT_OK && result.resultUri != null
             ? DeepLinks.stepUpCallback(result.resultUri.toString()) : null;
         // The tab has closed either way, so anything but this request's own
-        // callback is a cancel.
+        // callback is a cancel. (Never ignore it: nothing else would settle.)
         finishStepUp(isOwnStepUp(callback) ? callback.code : null);
     }
 
