@@ -2,8 +2,6 @@
 <resources>
     <string name="app_name">Hasht</string>
     <string name="title_activity_main">Hasht</string>
-    <string name="package_name">net.hasht.app</string>
-    <string name="custom_url_scheme">net.hasht.app</string>
     <string name="call_channel_name">Ongoing calls</string>
     <string name="call_notification_title">Call in progress</string>
     <string name="call_notification_text">Tap to return to the call</string>
