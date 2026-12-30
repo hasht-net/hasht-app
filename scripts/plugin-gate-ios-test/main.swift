@@ -38,6 +38,9 @@ for plugin in ["WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "B
     expect(v(plugin, "get", origin: active), .restricted, "instance \(plugin)")
 }
 expect(v("Console", "log", origin: "capacitor://localhost"), .allow, "picker console")
+expect(v("NativeAuth", "signIn", origin: active), .restricted, "auth cannot use generic reply delivery")
+expect(v("NativeAuth", "takePendingAuth", origin: active), .restricted, "pending auth cannot use generic reply delivery")
+expect(v("NativeAuth", "signIn", origin: "capacitor://localhost"), .restricted, "picker cannot use generic auth")
 expect(v("NativeAuth", "signIn", main: false, origin: active), .wrongFrame, "same-origin iframe")
 expect(v("NativeAuth", "signIn", origin: "https://idp.example"), .wrongFrame, "SSO page")
 expect(v("NativePush", "register", origin: active, active: nil), .wrongFrame, "no active server")
@@ -54,6 +57,52 @@ for (prompt, blocked) in [
         failures += 1
         print("FAIL privileged prompt classification")
     }
+}
+func expectAuth(_ activeId: String?, _ origin: String, _ document: String?, _ want: Bool, _ what: String,
+                loadedId: String? = "account-a", generation: UInt64 = 10) {
+    let got = NativeAuthContext.matches(serverId: "account-a", activeServerId: activeId, loadedServerId: loadedId,
+                                       initiatingGeneration: 10, navigationGeneration: generation,
+                                       origin: URL(string: origin)!, documentURL: document.flatMap { URL(string: $0) })
+    if got != want { failures += 1; print("FAIL auth context \(what): got \(got), want \(want)") }
+}
+expectAuth("account-a", active, "https://CHAT.EXAMPLE.COM:443/chat?view=1", true, "same origin")
+expectAuth("account-a", active + ":8443", active + ":8443/chat", true, "matching non-default port")
+expectAuth("account-a", active, active + ":8443/chat", false, "different port")
+expectAuth("account-a", active, "http://chat.example.com:443/chat", false, "different scheme")
+expectAuth("account-a", active, "https://chat.example.com.example.org", false, "different host")
+expectAuth("account-b", active, active, false, "different account, same origin")
+expectAuth(nil, active, active, false, "no active account")
+expectAuth("account-a", active, nil, false, "no document")
+expectAuth("account-a", "about:blank", "about:blank", false, "no origin")
+expectAuth("account-a", active, active, false, "same-origin reload", generation: 11)
+expectAuth("account-a", active, active, false, "same account reactivated, no commit", loadedId: nil, generation: 11)
+expectAuth("account-a", active, active, false, "old same-origin account still loaded", loadedId: "account-b")
+let replyCases: [(String, Bool, String, String?, Bool)] = [
+    ("signIn", true, active, active, true),
+    ("takePendingAuth", true, active, active, true),
+    ("signIn", false, active, active, false),
+    ("takePendingAuth", true, "https://sso.example", active, false),
+    ("takePendingAuth", true, active + ":8443", active, false),
+    ("takePendingAuth", true, active, nil, false),
+    ("other", true, active, active, false)
+]
+for (method, main, origin, activeOrigin, want) in replyCases {
+    if NativeAuthContext.acceptsReply(method: method, mainFrame: main, origin: origin, activeOrigin: activeOrigin) != want {
+        failures += 1
+        print("FAIL auth reply channel: \(method), main=\(main), origin=\(origin)")
+    }
+}
+let pendingCases: [(String?, String?, Bool, String)] = [
+    ("account-a", active, true, "target account committed"),
+    (nil, active, false, "before the target commits"),
+    ("account-b", active, false, "previous same-origin account"),
+    ("account-a", "https://other.example", false, "foreign document"),
+    ("account-a", nil, false, "unknown document")
+]
+for (loadedId, document, want, what) in pendingCases {
+    let got = NativeAuthContext.matchesLoadedServer(serverId: "account-a", loadedServerId: loadedId,
+        origin: URL(string: active)!, documentURL: document.flatMap { URL(string: $0) })
+    if got != want { failures += 1; print("FAIL pending auth context \(what): got \(got), want \(want)") }
 }
 if failures > 0 { print("\(failures) failed"); exit(1) }
 print("plugin gate: all passed")

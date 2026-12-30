@@ -41,6 +41,15 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
         let verifier: String
     }
 
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let authSession = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+
     /// Auth for a server the webview is about to load, keyed by server id.
     private var pendingAuth: [String: [String: Any]] = [:]
     private var session: ASWebAuthenticationSession?
@@ -57,9 +66,33 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
 
     // MARK: - From the page
 
-    @objc func signIn(_ call: CAPPluginCall) {
-        guard let active = serverConfig?.activeServer, let base = URL(string: active.url) else {
+    func handleDocumentCall(method: String, options: [String: Any], reply: @escaping (Any?, String?) -> Void) {
+        // WebKit owns the reply promise in the sending document.
+        guard let call = CAPPluginCall(callbackId: "", methodName: method, options: options, success: { result, _ in
+            reply(["data": result?.data ?? [:]], nil)
+        }, error: { error in
+            reply(["error": ["message": error?.message ?? "Native sign-in failed.", "code": error?.code ?? "FAILED"]], nil)
+        }) else {
+            reply(nil, "Could not start native sign-in.")
+            return
+        }
+        switch method {
+        case "signIn": beginSignIn(call)
+        case "takePendingAuth": takePendingAuth(call)
+        default: call.unimplemented()
+        }
+    }
+
+    private func beginSignIn(_ call: CAPPluginCall) {
+        guard let servers = serverConfig, let active = servers.activeServer, let base = URL(string: active.url) else {
             call.reject("No server is selected.")
+            return
+        }
+        let initiatingServerId = active.id
+        let initiatingGeneration = servers.navigationGeneration
+        guard NativeAuthContext.matchesLoadedServer(serverId: initiatingServerId, loadedServerId: servers.loadedServerId,
+                                                    origin: base, documentURL: bridge?.webView?.url) else {
+            call.reject("Sign-in context changed.", "FORBIDDEN")
             return
         }
         // The page's Register tab and invite: they only pick the browser's tab
@@ -84,10 +117,21 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
                 visibility: SignupPrefill.visibility(call.getString("birthdayVisibility")))
             : nil
         // The user just tapped Sign in on this server's own page: nothing to confirm.
-        run(base: base, confirmHost: false, query: query, fragment: fragment) { result in
+        run(base: base, confirmHost: false, query: query, fragment: fragment) { [weak self] result in
             switch result {
             case .success(let auth):
-                call.resolve(["auth": auth])
+                DispatchQueue.main.async {
+                    guard let servers = self?.serverConfig,
+                          NativeAuthContext.matches(serverId: initiatingServerId, activeServerId: servers.activeServer?.id,
+                                                    loadedServerId: servers.loadedServerId,
+                                                    initiatingGeneration: initiatingGeneration,
+                                                    navigationGeneration: servers.navigationGeneration,
+                                                    origin: base, documentURL: self?.bridge?.webView?.url) else {
+                        call.reject("Sign-in context changed.", "FORBIDDEN")
+                        return
+                    }
+                    call.resolve(["auth": auth])
+                }
             case .failure(.cancelled):
                 call.reject("Sign-in cancelled.", "cancelled")
             case .failure(.message(let message)):
@@ -101,11 +145,15 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
         DispatchQueue.main.async { self.pendingAuth.removeValue(forKey: id) }
     }
 
-    @objc func takePendingAuth(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            let auth = self.serverConfig?.activeServer.flatMap { self.pendingAuth.removeValue(forKey: $0.id) }
-            call.resolve(["auth": auth ?? NSNull()])
+    private func takePendingAuth(_ call: CAPPluginCall) {
+        guard let servers = serverConfig, let active = servers.activeServer, let base = URL(string: active.url),
+              NativeAuthContext.matchesLoadedServer(serverId: active.id, loadedServerId: servers.loadedServerId,
+                                                    origin: base, documentURL: bridge?.webView?.url) else {
+            call.reject("Sign-in context changed.", "FORBIDDEN")
+            return
         }
+        let auth = pendingAuth.removeValue(forKey: active.id)
+        call.resolve(["auth": auth ?? NSNull()])
     }
 
     // MARK: - From hasht://signin
@@ -361,7 +409,7 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        Self.authSession.dataTask(with: request) { data, response, _ in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             completion(status, json)
@@ -370,5 +418,29 @@ public class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationP
 
     private static func hex(_ bytes: [UInt8]) -> String {
         bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+enum NativeAuthContext {
+    static func acceptsReply(method: String, mainFrame: Bool, origin: String, activeOrigin: String?) -> Bool {
+        mainFrame && activeOrigin == origin && (method == "signIn" || method == "takePendingAuth")
+    }
+
+    static func matches(serverId: String, activeServerId: String?, loadedServerId: String?,
+                        initiatingGeneration: UInt64, navigationGeneration: UInt64, origin: URL, documentURL: URL?) -> Bool {
+        serverId == activeServerId && initiatingGeneration == navigationGeneration
+            && matchesLoadedServer(serverId: serverId, loadedServerId: loadedServerId, origin: origin, documentURL: documentURL)
+    }
+
+    static func matchesLoadedServer(serverId: String, loadedServerId: String?, origin: URL, documentURL: URL?) -> Bool {
+        serverId == loadedServerId && matchesOrigin(origin, documentURL: documentURL)
+    }
+
+    static func matchesOrigin(_ origin: URL, documentURL: URL?) -> Bool {
+        guard let scheme = origin.scheme?.lowercased(), let host = origin.host?.lowercased(), !host.isEmpty,
+              let documentURL = documentURL, documentURL.scheme?.lowercased() == scheme,
+              documentURL.host?.lowercased() == host else { return false }
+        let defaultPort = scheme == "https" ? 443 : (scheme == "http" ? 80 : -1)
+        return (origin.port ?? defaultPort) == (documentURL.port ?? defaultPort)
     }
 }

@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../public/native/account-session.js', import.meta.url), 'utf8');
+const authSource = readFileSync(new URL('../public/native/native-auth.js', import.meta.url), 'utf8');
 const swiftSource = readFileSync(new URL('../ios/App/App/ServerConfigPlugin.swift', import.meta.url), 'utf8');
 
 test('the iOS document-start script only publishes account context to the expected main frame', () => {
@@ -20,7 +21,7 @@ test('the iOS document-start script only publishes account context to the expect
   }
 });
 
-function page(data, id, { legacy = false, origin = 'https://chat.test', removed = [], getRemovedStorageKeys = () => JSON.stringify(removed) } = {}) {
+function page(data, id, { legacy = false, origin = 'https://chat.test', removed = [], getRemovedStorageKeys = () => JSON.stringify(removed), getContext } = {}) {
   const listeners = [];
   const requests = [];
   class Storage {
@@ -37,7 +38,7 @@ function page(data, id, { legacy = false, origin = 'https://chat.test', removed 
     stopImmediatePropagation() { this.stopped = true; }
   }
   const window = {
-    HashtAccount: {
+    HashtAccount: getContext ? { getContext } : {
       getOrigin: () => 'https://chat.test', getAccountID: () => id,
       getRemovedStorageKeys,
       getStorageKey: () => legacy ? 'chat_auth' : `hasht.account.${id}.auth`,
@@ -54,6 +55,60 @@ function page(data, id, { legacy = false, origin = 'https://chat.test', removed 
   vm.runInContext(source, context);
   return { ...context, requests, run: (script) => vm.runInContext(script, context) };
 }
+
+test('the Android fallback installs account remapping from one verified snapshot', () => {
+  const data = new Map([['chat_auth', 'original-user']]);
+  let lookups = 0;
+  const getContext = () => {
+    lookups++;
+    return JSON.stringify({ origin: 'https://chat.test', id: 'second', storageKey: 'hasht.account.second.auth' });
+  };
+  const second = page(data, 'second', { getContext });
+  assert.equal(lookups, 1);
+  assert.equal(second.localStorage.getItem('chat_auth'), null);
+  second.localStorage.setItem('chat_auth', 'second-user');
+  assert.equal(data.get('chat_auth'), 'original-user');
+  assert.equal(data.get('hasht.account.second.auth'), 'second-user');
+  for (const unverified of ['', '{invalid', JSON.stringify({ origin: 'https://sso.test', storageKey: 'other', id: 'second' })]) {
+    const other = page(data, 'second', { getContext: () => unverified });
+    assert.equal(other.window.__hashtAccountID, undefined);
+  }
+});
+
+function authBridge(transports = {}) {
+  const window = { Capacitor: { nativePromise: async () => 'generic' }, ...transports };
+  window.top = window;
+  vm.runInNewContext(authSource, { window });
+  return window.Capacitor.nativePromise;
+}
+
+test('iOS native auth forwards the document promise rather than the generic bridge', async () => {
+  const response = { auth: null };
+  const nativePromise = authBridge({ webkit: { messageHandlers: { hashtNativeAuth: {
+    postMessage: async ({ method, options }) => {
+      assert.equal(method, 'takePendingAuth');
+      assert.deepEqual(Object.keys(options), []);
+      return { data: response };
+    },
+  } } } });
+  assert.equal(await nativePromise('NativeAuth', 'takePendingAuth'), response);
+  assert.equal(await nativePromise('App', 'getInfo'), 'generic');
+});
+
+test('Android native auth settles each request through its own listener response', async () => {
+  const messages = [];
+  const port = { postMessage: (message) => messages.push(JSON.parse(message)) };
+  const nativePromise = authBridge({ hashtNativeAuth: port });
+  const signIn = nativePromise('NativeAuth', 'signIn', { register: true });
+  const pending = nativePromise('NativeAuth', 'takePendingAuth');
+  assert.equal(messages[0].options.register, true);
+  port.onmessage({ data: JSON.stringify({ id: messages[1].id, data: { auth: null } }) });
+  assert.equal((await pending).auth, null);
+  const rejected = assert.rejects(signIn, { code: 'cancelled' });
+  port.onmessage({ data: JSON.stringify({ id: messages[0].id, error: { code: 'cancelled', message: 'Sign-in cancelled.' } }) });
+  await rejected;
+  await assert.rejects(authBridge()('NativeAuth', 'signIn'), { code: 'UNAVAILABLE' });
+});
 
 test('duplicate entries start signed out and retain separate accounts across reloads', () => {
   const data = new Map([['chat_auth', 'original-user']]);

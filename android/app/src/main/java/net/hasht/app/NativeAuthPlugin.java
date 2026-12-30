@@ -12,6 +12,9 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.browser.auth.AuthTabIntent;
 import androidx.browser.customtabs.CustomTabsClient;
 import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -29,6 +32,7 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -112,6 +116,8 @@ public class NativeAuthPlugin extends Plugin {
 
     @Override
     public void load() {
+        bridge.injectScriptBeforeLoad("native/native-auth.js");
+        if (getActivity() instanceof MainActivity) installDocumentChannel((MainActivity) getActivity());
         // Before BridgeActivity hands this plugin the launch intent, which may be the callback.
         restore();
     }
@@ -241,28 +247,92 @@ public class NativeAuthPlugin extends Plugin {
 
     // --- From the page
 
+    private void installDocumentChannel(MainActivity activity) {
+        MainDocument document = activity.mainDocument();
+        String origin = document.launchOrigin;
+        if (origin == null || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return;
+        try {
+            WebViewCompat.addWebMessageListener(bridge.getWebView(), "hashtNativeAuth", Collections.singleton(origin),
+                (view, message, sourceOrigin, isMainFrame, sender) -> {
+                    if (!isMainFrame || message.getType() != WebMessageCompat.TYPE_STRING
+                        || message.getData() == null || !PluginCallGate.allowsDocument(origin, sourceOrigin.toString())) return;
+                    final JSObject request;
+                    try {
+                        request = new JSObject(message.getData());
+                    } catch (org.json.JSONException ignored) {
+                        return;
+                    }
+                    String id = request.getString("id");
+                    if (id == null) return;
+                    // The reply proxy belongs to this message's JavaScript object, not the latest bridge caller.
+                    DocumentReply reply = response -> sender.postMessage(response.put("id", id).toString());
+                    long generation = document.generation();
+                    if (!document.matches(generation, view.getUrl())) {
+                        reply.reject("Sign-in context changed.", "FORBIDDEN");
+                        return;
+                    }
+                    String method = request.getString("method");
+                    if ("signIn".equals(method)) {
+                        JSObject options = request.getJSObject("options");
+                        beginSignIn(options != null ? options : new JSObject(), document, generation, reply);
+                    } else if ("takePendingAuth".equals(method)) {
+                        takePendingAuth(reply);
+                    } else {
+                        reply.reject("Unknown native sign-in method.", "UNIMPLEMENTED");
+                    }
+                });
+        } catch (IllegalArgumentException ignored) {
+            // No legacy transport can authenticate the calling document.
+        }
+    }
+
+    private interface DocumentReply {
+        void send(JSObject response);
+
+        default void resolve(JSObject result) { send(new JSObject().put("data", result)); }
+
+        default void reject(String message, String code) {
+            send(new JSObject().put("error", new JSObject().put("message", message).put("code", code)));
+        }
+    }
+
     @PluginMethod
     public void signIn(PluginCall call) {
+        call.reject("A document-bound native sign-in channel is required.", "FORBIDDEN");
+    }
+
+    @PluginMethod
+    public void takePendingAuth(PluginCall call) {
+        call.reject("A document-bound native sign-in channel is required.", "FORBIDDEN");
+    }
+
+    private void beginSignIn(JSObject options, MainDocument document, long generation, DocumentReply reply) {
         JSONObject active = ServerConfigPlugin.activeServer(getContext());
         if (active == null) {
-            call.reject("No server is selected.");
+            reply.reject("No server is selected.", "FORBIDDEN");
             return;
         }
-        String invite = call.getString("invite");
+        String initiatingServerId = active.optString("id");
+        String base = active.optString("url");
+        if (!hasLaunchServer(initiatingServerId)) {
+            reply.reject("Sign-in context changed.", "FORBIDDEN");
+            return;
+        }
+        String invite = options.getString("invite");
         final String validInvite = invite != null && invite.matches("[A-Za-z0-9]{1,32}") ? invite : null;
-        final boolean register = Boolean.TRUE.equals(call.getBoolean("register", false));
-        final String username = prefillName(call.getString("username"));
-        final String displayName = prefillName(call.getString("displayName"));
+        final boolean register = Boolean.TRUE.equals(options.getBool("register"));
+        final String username = prefillName(options.getString("username"));
+        final String displayName = prefillName(options.getString("displayName"));
         final String fragment = register
             ? signupFragment(
-                prefillEmail(call.getString("email")),
-                prefillBirthday(call.getString("birthday")),
-                prefillVisibility(call.getString("birthdayVisibility")))
+                prefillEmail(options.getString("email")),
+                prefillBirthday(options.getString("birthday")),
+                prefillVisibility(options.getString("birthdayVisibility")))
             : null;
         // The user just tapped Sign in on this server's own page: nothing to confirm.
-        run(active.optString("url"), false, handoff -> {
+        run(base, false, handoff -> {
             handoff.kind = KIND_SIGN_IN;
-            handoff.serverId = active.optString("id");
+            handoff.serverId = initiatingServerId;
             handoff.invite = validInvite;
             handoff.register = register;
             handoff.username = username;
@@ -271,32 +341,49 @@ public class NativeAuthPlugin extends Plugin {
         }, new Outcome() {
             @Override
             public void signedIn(JSObject auth) {
+                if (!initiatingServerId.equals(ServerConfigPlugin.activeServerId(getContext()))
+                    || !hasLaunchServer(initiatingServerId)
+                    || document.generation() != generation
+                    || !document.matches(generation, bridge.getWebView().getUrl())) {
+                    reply.reject("Sign-in context changed.", "FORBIDDEN");
+                    return;
+                }
                 JSObject result = new JSObject();
                 result.put("auth", auth);
-                call.resolve(result);
+                reply.resolve(result);
             }
 
             @Override
             public void cancelled() {
-                call.reject("Sign-in cancelled.", "cancelled");
+                reply.reject("Sign-in cancelled.", "cancelled");
             }
 
             @Override
             public void failed(String message) {
-                call.reject(message);
+                reply.reject(message, "FAILED");
             }
         });
     }
 
     static void forgetAccount(String id) { pendingAuth.remove(id); }
 
-    @PluginMethod
-    public void takePendingAuth(PluginCall call) {
+    private void takePendingAuth(DocumentReply reply) {
         JSONObject active = ServerConfigPlugin.activeServer(getContext());
-        JSObject auth = active == null ? null : pendingAuth.remove(active.optString("id"));
+        if (active == null || !hasLaunchServer(active.optString("id")) || !PluginCallGate.allowsDocument(
+            active.optString("url"), bridge.getWebView().getUrl())) {
+            reply.reject("Sign-in context changed.", "FORBIDDEN");
+            return;
+        }
+        JSObject auth = pendingAuth.remove(active.optString("id"));
         JSObject result = new JSObject();
         result.put("auth", auth != null ? auth : JSONObject.NULL);
-        call.resolve(result);
+        reply.resolve(result);
+    }
+
+    private boolean hasLaunchServer(String serverId) {
+        if (!(getActivity() instanceof MainActivity) || serverId.isEmpty()) return false;
+        JSONObject launchEntry = ((MainActivity) getActivity()).launchEntry();
+        return launchEntry != null && serverId.equals(launchEntry.optString("id"));
     }
 
     // --- Deep links
@@ -318,6 +405,11 @@ public class NativeAuthPlugin extends Plugin {
     private void onSignInLink(Uri link) {
         final Uri origin = httpsOrigin(link.getQueryParameter("server"));
         if (origin == null) return;
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            showMessage(getContext().getString(R.string.signin_failed_title),
+                getContext().getString(R.string.signin_webview_update_required));
+            return;
+        }
         final String path = DeepLinks.continuationPath(link.getQueryParameter("path"));
         run(origin.toString(), true, handoff -> {
             handoff.kind = KIND_LINK;

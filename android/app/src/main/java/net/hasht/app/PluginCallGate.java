@@ -10,9 +10,9 @@ import java.net.URI;
 
 final class PluginCallGate {
     private static final Set<String> BLOCKED = new HashSet<>(Arrays.asList(
-        "WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "Browser"));
+        "WebView", "CapacitorHttp", "CapacitorCookies", "Preferences", "Browser", "NativeAuth"));
     private static final Set<String> INSTANCE_PLUGINS = new HashSet<>(Arrays.asList(
-        "ServerConfig", "NativeAuth", "NativePush", "AppShortcuts",
+        "ServerConfig", "NativePush", "AppShortcuts",
         "CallSession", "ScreenShare", "ShareTarget", "NativeSpeech", "ScreenAwake"));
     private static final Set<String> PICKER_ONLY = new HashSet<>(Arrays.asList(
         "list", "add", "remove", "rename", "setDefault", "connect", "probe"));

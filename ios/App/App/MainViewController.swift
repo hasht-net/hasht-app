@@ -70,7 +70,11 @@ class MainViewController: CAPBridgeViewController {
             recovery.hideRecovery = { [weak self] in self?.hideLoadRecovery() }
             recovery.showLoading = { [weak self] in self?.showLoading() }
             recovery.hideLoading = { [weak self] in self?.hideLoading() }
-            recovery.pageCommitted = { [weak self] in self?.screenAwake.pageCommitted() }
+            recovery.pageStarted = { [weak self] navigation in self?.serverConfig.accountNavigationStarted(navigation) }
+            recovery.pageCommitted = { [weak self] navigation, url in
+                self?.serverConfig.accountNavigationCommitted(navigation, url: url)
+                self?.screenAwake.pageCommitted()
+            }
             recovery.activeOrigin = { [weak self] in
                 self?.serverConfig.activeServer.flatMap { URL(string: $0.url) }.map(ServerConfigPlugin.originKey)
             }
@@ -374,9 +378,10 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     var hideLoading: (() -> Void)?
     /// Skips the slow-load spinner for the next navigation only.
     var quietNextLoad = false
+    var pageStarted: ((WKNavigation?) -> Void)?
     /// A new main-frame document replaced the old one, including reloads and
     /// the picker. Not called for a load that fails or a same-page navigation.
-    var pageCommitted: (() -> Void)?
+    var pageCommitted: ((WKNavigation?, URL?) -> Void)?
 
     init(wrapping original: WKNavigationDelegate) { self.original = original }
 
@@ -460,6 +465,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageStarted?(navigation)
         original.webView?(webView, didStartProvisionalNavigation: navigation)
         reset()
         hideRecovery?()
@@ -491,7 +497,7 @@ private final class RecoveryNavigationDelegate: NSObject, WKNavigationDelegate {
         if let item = webView.backForwardList.currentItem {
             itemEntries.setObject((activeEntry?() ?? "") as NSString, forKey: item)
         }
-        pageCommitted?()
+        pageCommitted?(navigation, webView.url)
     }
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {

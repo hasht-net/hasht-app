@@ -1,14 +1,20 @@
 (function () {
   const context = window.HashtAccount;
-  if (!context || location.origin !== context.getOrigin()) return;
-  const storageKey = context.getStorageKey();
-  const accountID = context.getAccountID();
+  if (!context) return;
+  let account;
+  if (typeof context.getContext === 'function') {
+    try { account = JSON.parse(context.getContext()); } catch (_) { return; }
+  } else if (location.origin === context.getOrigin()) {
+    account = { origin: location.origin, storageKey: context.getStorageKey(), id: context.getAccountID() };
+  }
+  if (!account || location.origin !== account.origin || !account.storageKey || !account.id) return;
+  const { storageKey, id: accountID } = account;
   // Native tombstones are installed before the remote app can hydrate auth.
   // A bad list must not stop the key remapping below, or this page would read
   // the shared legacy key, which may be another account's.
   let removed = [];
   try {
-    const parsed = JSON.parse(context.getRemovedStorageKeys?.() || '[]');
+    const parsed = JSON.parse(account.removedKeys ?? (context.getRemovedStorageKeys?.() || '[]'));
     if (Array.isArray(parsed)) removed = parsed;
   } catch (_) {}
   for (const name of removed) {
