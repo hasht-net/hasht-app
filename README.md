@@ -280,6 +280,24 @@ held only in memory. Browser logins stay untouched; enrollment still requires
 password/passkey verification. The server must support security handoff.
 `openSecuritySettings({ userId })` remains available for older server frontends.
 
+Passkey step-ups (confirming an API or bot token, a password or email change)
+use `ServerConfig.runSecurityStepUp({ ticket })` with the same URL. The page
+checks the passkey and returns over `hasht://step-up?code=…`, which the call
+resolves with, so the user goes straight back to the change they started
+instead of copying a code. iOS uses an ephemeral `ASWebAuthenticationSession`
+and Android an Auth Tab, which both hand the callback to the session that
+opened it. Android browsers without Auth Tab use a Custom Tab and the
+`hasht://step-up` intent. The code only completes the check from the session
+that opened it, so an app that intercepts the link can't use it. Each step-up
+also puts a random `state` in the URL fragment, and the shell ignores any
+callback that doesn't echo it, so a link sent from elsewhere can't supply a
+code or a cancel. (Any app can still bring Hasht to the front, which closes an
+open browser tab and ends the check as a cancel.) This needs a server whose
+security page echoes `state`.
+`cancelSecurityStepUp()` settles a pending call when the page stops waiting.
+Shells without these methods get the older flow, where the page shows a
+six-digit code to type.
+
 ### Opening and saving attachments
 
 The remote frontend uses `ServerConfig.openAttachment({ url })` and

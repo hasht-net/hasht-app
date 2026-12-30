@@ -3,7 +3,14 @@ package net.hasht.app;
 import android.app.AlertDialog;
 import android.app.Activity;
 import android.provider.DocumentsContract;
+import android.content.ActivityNotFoundException;
+import android.os.Handler;
+import android.os.Looper;
 import androidx.activity.result.ActivityResult;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.browser.auth.AuthTabIntent;
+import androidx.browser.customtabs.CustomTabsClient;
+import androidx.browser.customtabs.CustomTabsIntent;
 import com.getcapacitor.annotation.ActivityCallback;
 import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -128,6 +135,8 @@ public class ServerConfigPlugin extends Plugin {
 
     @Override
     public void load() {
+        // Has to be registered before the activity starts, which load() is.
+        stepUpTab = AuthTabIntent.registerActivityResultLauncher(getActivity(), this::onStepUpTabResult);
         bridge.injectScriptBeforeLoad("native/account-session.js");
         String pending = pendingLinkUrl;
         // Parsed once per activity, in MainActivity.onCreate.
@@ -147,6 +156,15 @@ public class ServerConfigPlugin extends Plugin {
     @Override
     protected void handleOnNewIntent(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
+        DeepLinks.StepUpCallback stepUp = DeepLinks.stepUpCallback(intent.getData().toString());
+        if (stepUp != null) {
+            // Consumed like any link; nothing waits for it after a cold start.
+            // An Auth Tab reports its own result, so a link from elsewhere
+            // never settles that one, nor one without this request's state.
+            intent.setData(null);
+            if (!stepUpViaAuthTab && isOwnStepUp(stepUp)) finishStepUp(stepUp.code);
+            return;
+        }
         DeepLinks.Target target = DeepLinks.target(intent.getData().toString());
         if (target == null) return;
         // Consumed: recreate() reuses this intent, and must not replay it.
@@ -856,18 +874,32 @@ public class ServerConfigPlugin extends Plugin {
         }, "hasht-attachment-save").start();
     }
 
-    @PluginMethod
-    public void openSecurityManagement(PluginCall call) {
+    /**
+     * A fixed same-instance destination; credentials never go in the URL.
+     * Rejects the call and returns null when there is none.
+     */
+    private Uri securityManagementUri(PluginCall call) {
+        return securityManagementUri(call, null);
+    }
+
+    private Uri securityManagementUri(PluginCall call, String state) {
         String ticket = call.getString("ticket");
         JSONObject active = activeServer(getContext());
         if (ticket == null || !ticket.matches("[0-9a-fA-F]{64}") || active == null) {
             call.reject("A server and valid management ticket are required.");
-            return;
+            return null;
         }
         Uri base = Uri.parse(active.optString("url"));
-        if (!"https".equals(base.getScheme())) { call.reject("A secure server is required."); return; }
-        Uri target = Uri.parse(originKey(base)).buildUpon().path("/")
-            .appendQueryParameter("security_management", "1").fragment("ticket=" + ticket).build();
+        if (!"https".equals(base.getScheme())) { call.reject("A secure server is required."); return null; }
+        return Uri.parse(originKey(base)).buildUpon().path("/")
+            .appendQueryParameter("security_management", "1")
+            .fragment("ticket=" + ticket + (state != null ? "&state=" + state : "")).build();
+    }
+
+    @PluginMethod
+    public void openSecurityManagement(PluginCall call) {
+        Uri target = securityManagementUri(call);
+        if (target == null) return;
         getActivity().runOnUiThread(() -> {
             try {
                 new androidx.browser.customtabs.CustomTabsIntent.Builder().build().launchUrl(getActivity(), target);
@@ -876,6 +908,98 @@ public class ServerConfigPlugin extends Plugin {
                 call.reject("Install a browser to manage passkeys.");
             }
         });
+    }
+
+    // --- Browser passkey step-up
+    //
+    // The security page checks the passkey and returns over hasht://step-up.
+    // An Auth Tab hands that back as an activity result, so no other app sees
+    // it; a Custom Tab sends it as an intent, which an app claiming the scheme
+    // could take, but the code is useless without the page's own session. The
+    // page echoes this request's random state, and a callback without it is
+    // ignored. The user never copies a code either way.
+
+    private ActivityResultLauncher<Intent> stepUpTab;
+    /** The page waiting for a step-up callback, and its state. UI thread only. */
+    private PluginCall stepUpCall;
+    private String stepUpState;
+    private boolean stepUpViaAuthTab;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    /** Resolves { code }, with null when the user cancels; a newer step-up replaces an open one. */
+    @PluginMethod
+    public void runSecurityStepUp(PluginCall call) {
+        byte[] bytes = new byte[32];
+        new java.security.SecureRandom().nextBytes(bytes);
+        StringBuilder hex = new StringBuilder();
+        for (byte b : bytes) hex.append(String.format(java.util.Locale.ROOT, "%02x", b));
+        String state = hex.toString();
+        Uri target = securityManagementUri(call, state);
+        if (target == null) return;
+        getActivity().runOnUiThread(() -> {
+            finishStepUp(null);
+            String provider = CustomTabsClient.getPackageName(getContext(), null);
+            stepUpViaAuthTab = provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider);
+            stepUpCall = call;
+            stepUpState = state;
+            try {
+                if (stepUpViaAuthTab) {
+                    AuthTabIntent tab = new AuthTabIntent.Builder().build();
+                    tab.intent.setPackage(provider);
+                    tab.launch(stepUpTab, target, "hasht");
+                } else {
+                    CustomTabsIntent tab = new CustomTabsIntent.Builder().build();
+                    if (provider != null) tab.intent.setPackage(provider);
+                    tab.launchUrl(getActivity(), target);
+                }
+            } catch (ActivityNotFoundException error) {
+                stepUpCall = null;
+                call.reject("Install a browser to confirm with a passkey.");
+            }
+        });
+    }
+
+    /** The page stopped waiting. A browser tab can't be closed from here; its late callback is ignored. */
+    @PluginMethod
+    public void cancelSecurityStepUp(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            finishStepUp(null);
+            call.resolve();
+        });
+    }
+
+    private void onStepUpTabResult(AuthTabIntent.AuthResult result) {
+        if (!stepUpViaAuthTab) return;
+        DeepLinks.StepUpCallback callback = result.resultCode == AuthTabIntent.RESULT_OK && result.resultUri != null
+            ? DeepLinks.stepUpCallback(result.resultUri.toString()) : null;
+        // The tab has closed either way, so anything but this request's own
+        // callback is a cancel.
+        finishStepUp(isOwnStepUp(callback) ? callback.code : null);
+    }
+
+    private boolean isOwnStepUp(DeepLinks.StepUpCallback callback) {
+        return callback != null && stepUpState != null && stepUpState.equals(callback.state);
+    }
+
+    /**
+     * A Custom Tab gives no result when it closes, so coming back without the
+     * callback means the user backed out. Its intent arrives before onResume.
+     */
+    @Override
+    protected void handleOnResume() {
+        PluginCall waiting = stepUpCall;
+        if (waiting == null || stepUpViaAuthTab) return;
+        main.postDelayed(() -> { if (stepUpCall == waiting) finishStepUp(null); }, 1000);
+    }
+
+    private void finishStepUp(String code) {
+        PluginCall call = stepUpCall;
+        if (call == null) return;
+        stepUpCall = null;
+        stepUpState = null;
+        JSObject result = new JSObject();
+        result.put("code", code != null ? code : JSONObject.NULL);
+        call.resolve(result);
     }
 
     @PluginMethod
