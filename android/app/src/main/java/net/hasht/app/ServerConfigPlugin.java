@@ -135,8 +135,6 @@ public class ServerConfigPlugin extends Plugin {
 
     @Override
     public void load() {
-        // Has to be registered before the activity starts, which load() is.
-        stepUpTab = AuthTabIntent.registerActivityResultLauncher(getActivity(), this::onStepUpTabResult);
         bridge.injectScriptBeforeLoad("native/account-session.js");
         String pending = pendingLinkUrl;
         // Parsed once per activity, in MainActivity.onCreate.
@@ -162,7 +160,7 @@ public class ServerConfigPlugin extends Plugin {
             // An Auth Tab reports its own result, so a link from elsewhere
             // never settles that one, nor one without this request's state.
             intent.setData(null);
-            if (!stepUpViaAuthTab && isOwnStepUp(stepUp)) finishStepUp(stepUp.code);
+            stepUps.onLink(stepUp);
             return;
         }
         DeepLinks.Target target = DeepLinks.target(intent.getData().toString());
@@ -919,11 +917,7 @@ public class ServerConfigPlugin extends Plugin {
     // page echoes this request's random state, and a callback without it is
     // ignored. The user never copies a code either way.
 
-    private ActivityResultLauncher<Intent> stepUpTab;
-    /** The page waiting for a step-up callback, and its state. UI thread only. */
-    private PluginCall stepUpCall;
-    private String stepUpState;
-    private boolean stepUpViaAuthTab;
+    private final BrowserStepUp stepUps = new BrowserStepUp();
     private final Handler main = new Handler(Looper.getMainLooper());
 
     /** Resolves { code }, with null when the user cancels; a newer step-up replaces an open one. */
@@ -937,24 +931,41 @@ public class ServerConfigPlugin extends Plugin {
         Uri target = securityManagementUri(call, state);
         if (target == null) return;
         getActivity().runOnUiThread(() -> {
-            finishStepUp(null);
             String provider = CustomTabsClient.getPackageName(getContext(), null);
-            stepUpViaAuthTab = provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider);
-            stepUpCall = call;
-            stepUpState = state;
+            boolean viaAuthTab = provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider);
+            BrowserStepUp.Request request = stepUps.start(state, viaAuthTab, code -> {
+                JSObject result = new JSObject();
+                result.put("code", code != null ? code : JSONObject.NULL);
+                call.resolve(result);
+            });
+            ActivityResultLauncher<Intent> launcher = null;
             try {
-                if (stepUpViaAuthTab) {
+                // Android returns bare cancellations. A separate key identifies the tab even without state.
+                String key = "step-up:" + UUID.randomUUID();
+                launcher = BrowserResultLauncher.register(getActivity(), key, result -> {
+                    if (viaAuthTab) {
+                        Intent data = result.getData();
+                        Uri uri = data != null ? data.getData() : null;
+                        DeepLinks.StepUpCallback callback = result.getResultCode() == AuthTabIntent.RESULT_OK
+                            && uri != null ? DeepLinks.stepUpCallback(uri.toString()) : null;
+                        stepUps.onTabClosed(request, callback);
+                    } else {
+                        // Give the callback intent time to arrive before treating closure as a cancel.
+                        main.postDelayed(() -> stepUps.onTabClosed(request, null), 1000);
+                    }
+                });
+                if (viaAuthTab) {
                     AuthTabIntent tab = new AuthTabIntent.Builder().build();
                     tab.intent.setPackage(provider);
-                    tab.launch(stepUpTab, target, "hasht");
+                    tab.launch(launcher, target, "hasht");
                 } else {
                     CustomTabsIntent tab = new CustomTabsIntent.Builder().build();
                     if (provider != null) tab.intent.setPackage(provider);
-                    tab.launchUrl(getActivity(), target);
+                    launcher.launch(tab.intent.setData(target));
                 }
             } catch (RuntimeException error) {
-                stepUpCall = null;
-                stepUpState = null;
+                if (launcher != null) launcher.unregister();
+                stepUps.abandon(request);
                 call.reject(error instanceof ActivityNotFoundException
                     ? "Install a browser to confirm with a passkey." : "Could not open the passkey check.");
             }
@@ -965,43 +976,17 @@ public class ServerConfigPlugin extends Plugin {
     @PluginMethod
     public void cancelSecurityStepUp(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            finishStepUp(null);
+            stepUps.cancel();
             call.resolve();
         });
     }
 
-    private void onStepUpTabResult(AuthTabIntent.AuthResult result) {
-        if (!stepUpViaAuthTab) return;
-        DeepLinks.StepUpCallback callback = result.resultCode == AuthTabIntent.RESULT_OK && result.resultUri != null
-            ? DeepLinks.stepUpCallback(result.resultUri.toString()) : null;
-        // The tab has closed either way, so anything but this request's own
-        // callback is a cancel. (Never ignore it: nothing else would settle.)
-        finishStepUp(isOwnStepUp(callback) ? callback.code : null);
-    }
-
-    private boolean isOwnStepUp(DeepLinks.StepUpCallback callback) {
-        return callback != null && stepUpState != null && stepUpState.equals(callback.state);
-    }
-
-    /**
-     * A Custom Tab gives no result when it closes, so coming back without the
-     * callback means the user backed out. Its intent arrives before onResume.
-     */
+    /** A minimized Custom Tab resumes the app without delivering an activity result. */
     @Override
     protected void handleOnResume() {
-        PluginCall waiting = stepUpCall;
-        if (waiting == null || stepUpViaAuthTab) return;
-        main.postDelayed(() -> { if (stepUpCall == waiting) finishStepUp(null); }, 1000);
-    }
-
-    private void finishStepUp(String code) {
-        PluginCall call = stepUpCall;
-        if (call == null) return;
-        stepUpCall = null;
-        stepUpState = null;
-        JSObject result = new JSObject();
-        result.put("code", code != null ? code : JSONObject.NULL);
-        call.resolve(result);
+        BrowserStepUp.Request waiting = stepUps.waitingCustomTab();
+        if (waiting == null) return;
+        main.postDelayed(() -> stepUps.onTabClosed(waiting, null), 1000);
     }
 
     @PluginMethod

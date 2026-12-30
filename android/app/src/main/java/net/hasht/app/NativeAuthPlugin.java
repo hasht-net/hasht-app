@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Passkey sign-in handed off to the browser.
@@ -93,6 +94,7 @@ public class NativeAuthPlugin extends Plugin {
         String verifier;
         boolean inBrowser;
         boolean viaAuthTab;
+        String browserKey;
         /** What to restore the outcome as if the process dies while the browser is open. */
         String kind;
         String serverId;
@@ -110,13 +112,10 @@ public class NativeAuthPlugin extends Plugin {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private ActivityResultLauncher<Intent> authTab;
     private Handoff current;
 
     @Override
     public void load() {
-        // Has to be registered before the activity starts, which load() is.
-        authTab = AuthTabIntent.registerActivityResultLauncher(getActivity(), this::onAuthTabResult);
         bridge.injectScriptBeforeLoad("native/native-auth.js");
         if (getActivity() instanceof MainActivity) installDocumentChannel((MainActivity) getActivity());
         // Before BridgeActivity hands this plugin the launch intent, which may be the callback.
@@ -149,6 +148,7 @@ public class NativeAuthPlugin extends Plugin {
                 .put("verifier", handoff.verifier)
                 .put("confirmHost", handoff.confirmHost)
                 .put("viaAuthTab", handoff.viaAuthTab)
+                .put("browserKey", handoff.browserKey)
                 .put("serverId", handoff.serverId == null ? JSONObject.NULL : handoff.serverId)
                 .put("continuation", handoff.continuation == null ? JSONObject.NULL : handoff.continuation)
                 .put("savedAt", handoff.savedAt);
@@ -190,10 +190,12 @@ public class NativeAuthPlugin extends Plugin {
             handoff.requestId = saved.getString("requestId");
             handoff.verifier = saved.getString("verifier");
             handoff.viaAuthTab = saved.optBoolean("viaAuthTab");
+            handoff.browserKey = saved.optString("browserKey", null);
             handoff.inBrowser = true;
             handoff.restored = true;
             handoff.savedAt = savedAt;
             current = handoff;
+            if (handoff.browserKey != null) registerBrowserResult(handoff);
             // Still in flight: kept until it ends, in case the process goes again.
             persist(handoff);
         } catch (org.json.JSONException ignored) {
@@ -233,11 +235,7 @@ public class NativeAuthPlugin extends Plugin {
         handleIntent(intent);
     }
 
-    /**
-     * A Custom Tab gives no result when it closes, so coming back to the app
-     * without the callback having arrived first means the user backed out.
-     * The callback's intent is always delivered before onResume.
-     */
+    /** A minimized Custom Tab resumes the app without delivering an activity result. */
     @Override
     protected void handleOnResume() {
         final Handoff handoff = current;
@@ -562,32 +560,45 @@ public class NativeAuthPlugin extends Plugin {
         String provider = CustomTabsClient.getPackageName(getContext(), null);
         handoff.inBrowser = true;
         handoff.viaAuthTab = provider != null && CustomTabsClient.isAuthTabSupported(getContext(), provider);
+        handoff.browserKey = "native-auth:" + UUID.randomUUID();
         handoff.savedAt = System.currentTimeMillis();
         persist(handoff);
+        ActivityResultLauncher<Intent> launcher = null;
         try {
+            launcher = registerBrowserResult(handoff);
             if (handoff.viaAuthTab) {
                 AuthTabIntent tab = new AuthTabIntent.Builder().build();
                 tab.intent.setPackage(provider);
-                tab.launch(authTab, url, SCHEME);
+                tab.launch(launcher, url, SCHEME);
             } else {
                 CustomTabsIntent tab = new CustomTabsIntent.Builder().build();
                 if (provider != null) tab.intent.setPackage(provider);
-                tab.launchUrl(getActivity(), url);
+                launcher.launch(tab.intent.setData(url));
             }
-        } catch (ActivityNotFoundException e) {
-            finish(handoff, h -> h.outcome.failed("No browser is available to sign in with."));
+        } catch (RuntimeException e) {
+            if (launcher != null) launcher.unregister();
+            finish(handoff, h -> h.outcome.failed(e instanceof ActivityNotFoundException
+                ? "No browser is available to sign in with." : "Could not open sign-in."));
         }
     }
 
-    private void onAuthTabResult(AuthTabIntent.AuthResult result) {
-        Handoff handoff = current;
-        if (handoff == null && result.resultCode == AuthTabIntent.RESULT_OK) {
-            showInterrupted();
-            return;
-        }
-        if (handoff == null || !handoff.viaAuthTab) return;
-        if (result.resultCode == AuthTabIntent.RESULT_OK && result.resultUri != null) {
-            if (!onCallback(result.resultUri)) {
+    private ActivityResultLauncher<Intent> registerBrowserResult(Handoff handoff) {
+        return BrowserResultLauncher.register(getActivity(), handoff.browserKey, result -> {
+            if (handoff.viaAuthTab) {
+                Intent data = result.getData();
+                onAuthTabResult(handoff, result.getResultCode(), data != null ? data.getData() : null);
+            } else {
+                main.postDelayed(() -> {
+                    if (current == handoff && handoff.inBrowser) finish(handoff, h -> h.outcome.cancelled());
+                }, 1000);
+            }
+        });
+    }
+
+    private void onAuthTabResult(Handoff handoff, int resultCode, Uri uri) {
+        if (current != handoff || !handoff.inBrowser) return;
+        if (resultCode == AuthTabIntent.RESULT_OK && uri != null) {
+            if (!onCallback(uri)) {
                 finish(handoff, h -> h.outcome.failed("That sign-in didn't complete. Try again."));
             }
         } else {
