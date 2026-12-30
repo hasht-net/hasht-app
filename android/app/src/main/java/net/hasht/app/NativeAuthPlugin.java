@@ -407,6 +407,11 @@ public class NativeAuthPlugin extends Plugin {
     private void onSignInLink(Uri link) {
         final Uri origin = httpsOrigin(link.getQueryParameter("server"));
         if (origin == null) return;
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            showMessage(getContext().getString(R.string.signin_failed_title),
+                getContext().getString(R.string.signin_webview_update_required));
+            return;
+        }
         final String path = DeepLinks.continuationPath(link.getQueryParameter("path"));
         run(origin.toString(), true, handoff -> {
             handoff.kind = KIND_LINK;

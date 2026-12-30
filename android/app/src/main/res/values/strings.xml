@@ -27,5 +27,6 @@
     <string name="call_leave_cancel">Stay in call</string>
     <string name="signin_failed_title">Couldn\'t sign in</string>
     <string name="signin_interrupted">Sign-in was interrupted. Try again.</string>
+    <string name="signin_webview_update_required">Native sign-in requires an updated WebView.</string>
     <string name="asset_statements" translatable="false">[{\"include\": \"https://chat.hasht.net/.well-known/assetlinks.json\"}]</string>
 </resources>
