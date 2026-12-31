@@ -2,6 +2,7 @@ package net.hasht.app;
 
 import android.content.Context;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -10,6 +11,10 @@ import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.security.interfaces.ECPublicKey;
 import java.util.List;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -31,7 +36,26 @@ final class PushRelay {
     private static long retrySeconds = 5;
     private static final String DELETES_PREFS = "hasht_push_relay_deletes";
     private static final String DELETES_KEY = "pending";
-    private static final java.util.Map<String, Long> generations = new java.util.HashMap<>();
+    private static final int MAX_RESPONSE_BYTES = 16 * 1024;
+    private static final int MAX_PENDING_DELETES = 64;
+    private static final long DELETE_MAX_AGE = TimeUnit.DAYS.toMillis(7);
+    private static final java.util.concurrent.ExecutorService deleteExecutor = Executors.newSingleThreadExecutor();
+    private static boolean deleting;
+    private static final RegistrationGenerations generations = new RegistrationGenerations();
+
+    static final class RegistrationGenerations {
+        private final Map<String, Long> values = new HashMap<>();
+
+        long current(String scope) { return values.getOrDefault(scope, 0L); }
+        void revoke(String scope) { values.put(scope, current(scope) + 1); }
+        void requireCurrent(String scope, long generation) {
+            if (current(scope) != generation) throw new IllegalStateException("push registration was cancelled");
+        }
+    }
+
+    static long registrationGeneration(String scope) {
+        synchronized (storageLock) { return generations.current(scope); }
+    }
 
     private static final class Response {
         final int status;
@@ -50,40 +74,40 @@ final class PushRelay {
      * the new endpoint.
      */
     static synchronized PushStore.Registration register(Context context, String origin, String relay, String token,
-                                                         String backendOrigin, String previousToken)
+                                                         String backendOrigin, String previousToken, long generation)
         throws Exception {
+        synchronized (storageLock) { generations.requireCurrent(origin, generation); }
         synchronized (refreshLock) {
             String latest = PushStore.token(context);
             if (latest != null && !latest.equals(previousToken)) token = latest;
             else PushStore.setToken(context, token);
         }
         try {
-            return registerExistingOrCreate(context, origin, relay, token, backendOrigin, null);
+            return registerExistingOrCreate(context, origin, relay, token, backendOrigin, null, generation);
         } finally {
             retryRefresh(context);
         }
     }
 
     private static PushStore.Registration registerExistingOrCreate(Context context, String origin, String relay,
-                                                                     String token, String backendOrigin, String expectedId)
+                                                                     String token, String backendOrigin, String expectedId,
+                                                                     long generation)
         throws Exception {
         String base = relay.endsWith("/") ? relay.substring(0, relay.length() - 1) : relay;
         PushStore.Registration existing = null;
-        long generation;
         synchronized (storageLock) {
+            generations.requireCurrent(origin, generation);
             for (PushStore.Registration reg : PushStore.load(context)) {
                 if (reg.scope().equals(origin)) { existing = reg; break; }
             }
             if (expectedId != null && (existing == null || !expectedId.equals(existing.id))) return null;
-            generation = generations.getOrDefault(origin, 0L) + 1;
-            generations.put(origin, generation);
         }
         if (existing != null) {
             if (existing.relayUrl.equals(base)) {
                 Response response = request("PUT", base + "/v1/register/" + existing.id, body(context, token));
                 if (refreshExisting(response.status)) {
                     synchronized (storageLock) {
-                        requireCurrent(origin, generation);
+                        generations.requireCurrent(origin, generation);
                         if (!token.equals(existing.refreshedToken)) {
                             List<PushStore.Registration> regs = PushStore.load(context);
                             regs.removeIf(saved -> saved.scope().equals(origin));
@@ -98,7 +122,7 @@ final class PushRelay {
                 delete(context, existing.relayUrl + "/v1/register/" + existing.id);
             }
         }
-        synchronized (storageLock) { requireCurrent(origin, generation); }
+        synchronized (storageLock) { generations.requireCurrent(origin, generation); }
         Response r = request("POST", base + "/v1/register", body(context, token));
         if (r.status != 201 || r.body == null) throw new IllegalStateException("relay answered " + r.status);
 
@@ -112,7 +136,7 @@ final class PushRelay {
         reg.refreshedToken = token;
         boolean cancelled;
         synchronized (storageLock) {
-            cancelled = generations.getOrDefault(origin, 0L) != generation;
+            cancelled = generations.current(origin) != generation;
             if (!cancelled) {
                 try {
                     // Other instances may have registered while the network was busy.
@@ -140,16 +164,10 @@ final class PushRelay {
         throw new IllegalStateException("relay answered " + status);
     }
 
-    private static void requireCurrent(String origin, long generation) {
-        if (generations.getOrDefault(origin, 0L) != generation) {
-            throw new IllegalStateException("push registration was cancelled");
-        }
-    }
-
     /** Revoke decryption keys synchronously; relay deletion can wait for the network. */
     static List<PushStore.Registration> dropLocal(Context context, String origin) {
         synchronized (storageLock) {
-            generations.put(origin, generations.getOrDefault(origin, 0L) + 1);
+            generations.revoke(origin);
             List<PushStore.Registration> gone = new java.util.ArrayList<>();
             try {
                 List<PushStore.Registration> regs = PushStore.load(context);
@@ -166,9 +184,9 @@ final class PushRelay {
     }
 
     static void deleteRegistrations(Context context, List<PushStore.Registration> registrations) {
-        for (PushStore.Registration reg : registrations) {
-            delete(context, reg.relayUrl + "/v1/register/" + reg.id);
-        }
+        if (registrations.isEmpty()) return;
+        enqueueDeletes(context, registrations.stream()
+            .map(reg -> reg.relayUrl + "/v1/register/" + reg.id).collect(java.util.stream.Collectors.toList()));
     }
 
     /**
@@ -177,33 +195,91 @@ final class PushRelay {
      * later launches.
      */
     private static void delete(Context context, String url) {
+        enqueueDeletes(context, java.util.Collections.singletonList(url));
+    }
+
+    private static void enqueueDeletes(Context context, List<String> urls) {
         synchronized (deleteLock) {
-            java.util.Set<String> pending = new java.util.HashSet<>(pendingDeletes(context));
-            pending.add(url);
-            deletePrefs(context).edit().putStringSet(DELETES_KEY, pending).commit();
+            long now = System.currentTimeMillis();
+            Map<String, Long> pending = pendingDeletes(context, now);
+            for (String url : urls) pending.putIfAbsent(url, now);
+            boundDeletes(pending, now);
+            saveDeletes(context, pending);
         }
         flushDeletes(context);
     }
 
     static void flushDeletes(Context context) {
-        java.util.Set<String> pending;
-        synchronized (deleteLock) { pending = new java.util.HashSet<>(pendingDeletes(context)); }
-        for (String url : pending) {
+        synchronized (deleteLock) {
+            if (deleting) return;
+            deleting = true;
+        }
+        Context app = context.getApplicationContext();
+        deleteExecutor.execute(() -> {
+            Set<String> attempted = new HashSet<>();
+            boolean released = false;
             try {
-                if (request("DELETE", url, null).status != 204) continue;
-            } catch (Exception e) {
-                continue;
+                synchronized (deleteLock) {
+                    saveDeletes(app, pendingDeletes(app, System.currentTimeMillis()));
+                }
+                while (attempted.size() < MAX_PENDING_DELETES) {
+                    String url;
+                    Long queuedAt;
+                    synchronized (deleteLock) {
+                        Map<String, Long> pending = pendingDeletes(app, System.currentTimeMillis());
+                        url = pending.keySet().stream().filter(key -> !attempted.contains(key))
+                            .min(java.util.Comparator.comparingLong(pending::get)).orElse(null);
+                        if (url == null) {
+                            deleting = false;
+                            released = true;
+                            return;
+                        }
+                        queuedAt = pending.get(url);
+                    }
+                    attempted.add(url);
+                    try {
+                        if (request("DELETE", url, null).status != 204) continue;
+                    } catch (Exception e) {
+                        continue;
+                    }
+                    synchronized (deleteLock) {
+                        Map<String, Long> pending = pendingDeletes(app, System.currentTimeMillis());
+                        pending.remove(url, queuedAt);
+                        saveDeletes(app, pending);
+                    }
+                }
+            } finally {
+                if (!released) synchronized (deleteLock) { deleting = false; }
             }
-            synchronized (deleteLock) {
-                java.util.Set<String> left = new java.util.HashSet<>(pendingDeletes(context));
-                left.remove(url);
-                deletePrefs(context).edit().putStringSet(DELETES_KEY, left).commit();
-            }
+        });
+    }
+
+    private static Map<String, Long> pendingDeletes(Context context, long now) {
+        var prefs = deletePrefs(context);
+        Map<String, Long> pending = new HashMap<>();
+        for (var entry : prefs.getAll().entrySet()) {
+            if (entry.getValue() instanceof Long) pending.put(entry.getKey(), (Long) entry.getValue());
+        }
+        for (String legacy : prefs.getStringSet(DELETES_KEY, java.util.Collections.emptySet())) {
+            if (pending.size() >= MAX_PENDING_DELETES) break;
+            pending.putIfAbsent(legacy, now);
+        }
+        boundDeletes(pending, now);
+        return pending;
+    }
+
+    static void boundDeletes(Map<String, Long> pending, long now) {
+        pending.values().removeIf(at -> at <= now - DELETE_MAX_AGE);
+        while (pending.size() > MAX_PENDING_DELETES) {
+            String oldest = pending.keySet().stream().min(java.util.Comparator.comparingLong(pending::get)).get();
+            pending.remove(oldest);
         }
     }
 
-    private static java.util.Set<String> pendingDeletes(Context context) {
-        return deletePrefs(context).getStringSet(DELETES_KEY, java.util.Collections.emptySet());
+    private static void saveDeletes(Context context, Map<String, Long> pending) {
+        var edit = deletePrefs(context).edit().clear();
+        pending.forEach(edit::putLong);
+        edit.commit();
     }
 
     private static android.content.SharedPreferences deletePrefs(Context context) {
@@ -265,7 +341,8 @@ final class PushRelay {
         for (PushStore.Registration reg : regs) {
             if (token.equals(reg.refreshedToken)) continue;
             try {
-                registerExistingOrCreate(context, reg.scope(), reg.relayUrl, token, reg.origin, reg.id);
+                registerExistingOrCreate(context, reg.scope(), reg.relayUrl, token, reg.origin, reg.id,
+                    registrationGeneration(reg.scope()));
             } catch (Exception e) {
                 done = false;
             }
@@ -307,15 +384,12 @@ final class PushRelay {
                 }
             }
             int status = conn.getResponseCode();
+            if (conn.getContentLength() > MAX_RESPONSE_BYTES) throw new IOException("relay response too large");
             InputStream in = status < 400 ? conn.getInputStream() : conn.getErrorStream();
             JSONObject json = null;
             if (in != null) {
                 try (InputStream stream = in) {
-                    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                    byte[] chunk = new byte[4096];
-                    int n;
-                    while ((n = stream.read(chunk)) != -1) buffer.write(chunk, 0, n);
-                    String text = buffer.toString("UTF-8");
+                    String text = new String(readResponse(stream), StandardCharsets.UTF_8);
                     if (text.startsWith("{")) json = new JSONObject(text);
                 }
             }
@@ -323,5 +397,16 @@ final class PushRelay {
         } finally {
             conn.disconnect();
         }
+    }
+
+    static byte[] readResponse(InputStream stream) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        int n;
+        while ((n = stream.read(chunk, 0, Math.min(chunk.length, MAX_RESPONSE_BYTES - buffer.size() + 1))) != -1) {
+            if (n > MAX_RESPONSE_BYTES - buffer.size()) throw new IOException("relay response too large");
+            buffer.write(chunk, 0, n);
+        }
+        return buffer.toByteArray();
     }
 }

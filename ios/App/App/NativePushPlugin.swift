@@ -44,6 +44,9 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     private var pendingResponse: UNNotificationResponse?
     private var handledResponse: (id: String, date: Date)?
     private var registrationTasks: [String: Task<PushRegistration, Error>] = [:]
+    @MainActor private var registrationEpochs: [String: UUID] = [:]
+    @MainActor private var revoking: Set<String> = []
+    @MainActor private var flushingDeletes = false
     @MainActor private var refreshTask: Task<Void, Never>?
     @MainActor private var refreshRequested = false
 
@@ -101,13 +104,14 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
             call.reject("relayUrl must be an https URL")
             return
         }
-        Task {
+        Task { @MainActor in
             do {
-                guard let account = await pageAccount() else {
+                guard let account = pageAccount() else {
                     call.reject("NativePush.register must be called from an instance's page")
                     return
                 }
                 let origin = account.key
+                let epoch = registrationEpochs[origin]
                 // `prompt: false` is the page re-checking on load, which must
                 // never put a permission dialog in front of the user.
                 let center = UNUserNotificationCenter.current()
@@ -123,6 +127,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
                     return
                 }
                 let token = try await apnsToken()
+                guard registrationEpochs[origin] == epoch else { throw CancellationError() }
                 let reg = try await registration(origin: origin, backendOrigin: account.origin, relay: relay, token: token)
                 call.resolve([
                     "endpoint": reg.endpoint,
@@ -189,6 +194,12 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     /// notifications. Called on sign-out as well as from the page.
     @MainActor
     func unregister(origin: String) async {
+        Self.removeDelivered(origin: origin, tag: nil, ids: []) {}
+        guard revoking.insert(origin).inserted else { return }
+        defer { revoking.remove(origin) }
+        registrationEpochs[origin] = UUID()
+        do { try PushReadState.required().setRevoked(true, account: origin) }
+        catch { NSLog("NativePush: could not save notification revocation") }
         // Finish any in-flight registration before removing it, so a delayed
         // relay response cannot resurrect keys after sign-out.
         if let task = registrationTasks[origin] { _ = try? await task.value }
@@ -197,8 +208,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         regs.removeAll { $0.key == origin }
         guard PushKeychain.save(regs) else { return }
         try? PushReadState.required().forget(account: origin)
-        await deleteFromRelay(gone)
-        Self.removeDelivered(origin: origin, tag: nil, ids: []) {}
+        deleteFromRelay(gone)
     }
 
     /// A background read/remove control from the relay, which
@@ -208,7 +218,8 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         _ userInfo: [AnyHashable: Any], completion: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         guard let enc = userInfo["enc"] as? String,
-              let message = PushMessage.open(enc: enc, registrations: PushKeychain.load()),
+              let registrations = try? PushKeychain.loadForDelivery(),
+              let message = PushMessage.open(enc: enc, registrations: registrations),
               ["remove", "read"].contains(message.kind)
         else {
             completion(.noData)
@@ -273,10 +284,11 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     /// Mirrors the web service worker: no banner for the instance on screen,
     /// whose page already shows the message. Another instance's still shows.
     public func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
-        let info = PushMessage.notificationInfo(notification.request.content.userInfo, registrations: PushKeychain.load())
+        let info = PushMessage.notificationInfo(notification.request.content.userInfo,
+                                                registrations: (try? PushKeychain.loadForDelivery()) ?? [])
+        guard let origin = PushMessage.foregroundAccount(info, blockedAccounts: PushKeychain.blockedAccounts) else { return [] }
         if Self.covered(info) { return [] }
-        let origin = info["accountKey"] as? String ?? info["origin"] as? String
-        if UIApplication.shared.applicationState == .active, origin != nil, origin == activeOrigin() {
+        if UIApplication.shared.applicationState == .active, origin == activeOrigin() {
             return []
         }
         if ["catch_up", "update"].contains(info["kind"] as? String ?? "") { return [.list] }
@@ -293,8 +305,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
 
     @objc private func retryPendingResponse() {
         guard let response = pendingResponse,
-              ShareSession.removedAccounts() != nil,
-              let registrations = try? PushKeychain.loadAvailable() else { return }
+              let registrations = try? PushKeychain.loadForDelivery() else { return }
         pendingResponse = nil
         let identifier = response.notification.request.identifier
         let date = response.notification.date
@@ -302,6 +313,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         handledResponse = (identifier, date)
         let info = PushMessage.notificationInfo(response.notification.request.content.userInfo, registrations: registrations)
         guard let origin = info["accountKey"] as? String ?? info["origin"] as? String,
+              (try? PushKeychain.blockedAccounts().contains(origin)) == false,
               let url = info["url"] as? String,
               let servers = serverConfig,
               let id = servers.serverId(forPushKey: origin)
@@ -333,7 +345,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
             guard let stale = try? PushKeychain.loadAvailable() else { return }
             if !stale.isEmpty {
                 guard PushKeychain.save([]) else { return }
-                Task { await deleteFromRelay(stale) }
+                Task { @MainActor in deleteFromRelay(stale) }
             }
         }
         defaults.set(true, forKey: Self.installedKey)
@@ -343,20 +355,44 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     /// decrypt, shown as the relay's placeholder text. So a delete is kept
     /// until the relay confirms it, and retried on later launches.
     @MainActor
-    private func deleteFromRelay(_ regs: [PushRegistration]) async {
+    private func deleteFromRelay(_ regs: [PushRegistration]) {
         guard !regs.isEmpty else { return }
+        let now = Date().timeIntervalSince1970
+        var pending = pendingDeletes(now: now)
+        for reg in regs {
+            let url = "\(reg.relayUrl)/v1/register/\(reg.id)"
+            if pending[url] == nil { pending[url] = now }
+        }
+        UserDefaults.standard.set(PushDeleteBacklog.bounded(pending, now: now), forKey: Self.pendingDeletesKey)
+        Task { await flushRelayDeletes() }
+    }
+
+    private func pendingDeletes(now: TimeInterval) -> [String: TimeInterval] {
         let defaults = UserDefaults.standard
-        let pending = defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []
-        defaults.set(pending + regs.map { "\($0.relayUrl)/v1/register/\($0.id)" }, forKey: Self.pendingDeletesKey)
-        await flushRelayDeletes()
+        if let entries = defaults.dictionary(forKey: Self.pendingDeletesKey) as? [String: TimeInterval] {
+            return PushDeleteBacklog.bounded(entries, now: now)
+        }
+        let legacy = defaults.stringArray(forKey: Self.pendingDeletesKey) ?? []
+        return Dictionary(legacy.suffix(PushDeleteBacklog.capacity).map { ($0, now) }, uniquingKeysWith: { first, _ in first })
     }
 
     @MainActor
     private func flushRelayDeletes() async {
-        for url in UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? [] {
+        guard !flushingDeletes else { return }
+        flushingDeletes = true
+        defer { flushingDeletes = false }
+        let defaults = UserDefaults.standard
+        var attempted: Set<String> = []
+        while attempted.count < PushDeleteBacklog.capacity {
+            let pending = pendingDeletes(now: Date().timeIntervalSince1970)
+            defaults.set(pending, forKey: Self.pendingDeletesKey)
+            guard let (url, queuedAt) = pending.filter({ !attempted.contains($0.key) })
+                .min(by: { $0.value < $1.value }) else { return }
+            attempted.insert(url)
             guard let (status, _) = try? await relayRequest("DELETE", url, body: nil), status == 204 else { continue }
-            let left = (UserDefaults.standard.stringArray(forKey: Self.pendingDeletesKey) ?? []).filter { $0 != url }
-            UserDefaults.standard.set(left, forKey: Self.pendingDeletesKey)
+            var left = pendingDeletes(now: Date().timeIntervalSince1970)
+            if left[url] == queuedAt { left.removeValue(forKey: url) }
+            defaults.set(left, forKey: Self.pendingDeletesKey)
         }
     }
 
@@ -439,7 +475,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     @MainActor
     private func refreshRegistrations() async -> Bool {
         guard let token = UserDefaults.standard.string(forKey: Self.tokenKey) else { return true }
-        guard let regs = try? PushKeychain.loadAvailable() else { return false }
+        guard let regs = try? PushKeychain.loadForDelivery() else { return false }
         var done = true
         for reg in regs where reg.refreshedToken != token {
             do {
@@ -460,8 +496,12 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     @MainActor
     private func registration(origin: String, backendOrigin: String, relay: String, token: String,
                               expectedId: String? = nil) async throws -> PushRegistration {
+        guard !revoking.contains(origin), try !ShareSession.removedPushAccounts().contains(origin)
+        else { throw CancellationError() }
+        let epoch = registrationEpochs[origin]
         if let task = registrationTasks[origin] {
             let result = try await task.value
+            guard registrationEpochs[origin] == epoch else { throw CancellationError() }
             let base = relay.hasSuffix("/") ? String(relay.dropLast()) : relay
             if expectedId != nil || result.relayUrl == base { return result }
             return try await registration(origin: origin, backendOrigin: backendOrigin, relay: relay, token: token)
@@ -473,7 +513,9 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
                                                 token: latest, expectedId: expectedId)
         }
         registrationTasks[origin] = task
-        return try await task.value
+        let result = try await task.value
+        guard registrationEpochs[origin] == epoch else { throw CancellationError() }
+        return result
     }
 
     @MainActor
@@ -483,9 +525,11 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         var regs = try PushKeychain.loadAvailable()
 
         let current = regs.first(where: { $0.key == origin })
-        if let expectedId, current?.id != expectedId { throw CancellationError() }
+        let readState = try PushReadState.required()
+        let wasRevoked = try readState.revokedAccounts().contains(origin)
+        if let expectedId, wasRevoked || current?.id != expectedId { throw CancellationError() }
         if var existing = current {
-            if existing.relayUrl == relay {
+            if !wasRevoked && existing.relayUrl == relay {
                 let (status, _) = try await relayRequest(
                     "PUT", "\(relay)/v1/register/\(existing.id)", body: registerBody(token))
                 if status == 204 {
@@ -501,7 +545,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
                 // Only a missing row justifies replacing its endpoint and keys.
                 guard status == 404 else { throw URLError(.badServerResponse) }
             } else {
-                await deleteFromRelay([existing])
+                deleteFromRelay([existing])
             }
             regs.removeAll { $0.key == origin }
         }
@@ -522,8 +566,11 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
         regs.removeAll { $0.key == origin }
         regs.append(reg)
         guard PushKeychain.save(regs) else {
-            await deleteFromRelay([reg])
+            deleteFromRelay([reg])
             throw URLError(.cannotCreateFile)
+        }
+        if wasRevoked && !revoking.contains(origin) {
+            try readState.setRevoked(false, account: origin)
         }
         return reg
     }
@@ -544,8 +591,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return (status, try? JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let (data, response) = try await PushTransport.load(request, limit: 16 * 1024)
+        return (response.statusCode, try? JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 }

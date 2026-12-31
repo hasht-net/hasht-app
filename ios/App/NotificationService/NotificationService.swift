@@ -29,7 +29,12 @@ class NotificationService: UNNotificationServiceExtension {
         let delivery = NotificationDelivery(content: content) { content, reason in
             let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
             Self.logger.info("push \(trace, privacy: .private(mask: .hash)) finished \(reason, privacy: .public) in \(elapsed)ms")
-            contentHandler(content)
+            if let account = content.userInfo["accountKey"] as? String,
+               (try? PushKeychain.blockedAccounts().contains(account)) != false {
+                contentHandler(request.content)
+            } else {
+                contentHandler(content)
+            }
         }
         stateLock.lock()
         self.delivery = delivery
@@ -44,7 +49,7 @@ class NotificationService: UNNotificationServiceExtension {
         guard let enc else { return delivery.finish("missing-ciphertext") }
         let registrations: [PushRegistration]
         do {
-            registrations = try PushKeychain.loadAvailable()
+            registrations = try PushKeychain.loadForDelivery()
         } catch {
             let status = (error as NSError).code
             Self.logger.notice("push \(trace, privacy: .private(mask: .hash)) keychain status \(status), attempt \(attempt)")
@@ -115,7 +120,8 @@ class NotificationService: UNNotificationServiceExtension {
         let deadline = DispatchWorkItem { delivery.finish("image-deadline") }
         delivery.onFinish { deadline.cancel() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: deadline)
-        let task = Self.attachment(from: url) { attachment in
+        let task = Task {
+            let attachment = await Self.attachment(from: url)
             // Attach now, so the deadline keeps the image if cleanup is slow.
             delivery.update { content in
                 if let attachment { content.attachments = [attachment] }
@@ -123,7 +129,6 @@ class NotificationService: UNNotificationServiceExtension {
             cleanup.notify(queue: .global()) { delivery.finish(attachment == nil ? "image-failed" : "image") }
         }
         delivery.onFinish { task.cancel() }
-        task.resume()
     }
 
     override func serviceExtensionTimeWillExpire() {
@@ -134,24 +139,21 @@ class NotificationService: UNNotificationServiceExtension {
     }
 
     /// The URL is signed, so the download needs no session.
-    private static func attachment(from url: URL, completion: @escaping (UNNotificationAttachment?) -> Void) -> URLSessionDownloadTask {
-        let extensions = ["image/jpeg": "jpg", "image/png": "png", "image/gif": "gif"]
+    private static func attachment(from url: URL) async -> UNNotificationAttachment? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 2
-        return URLSession.shared.downloadTask(with: request) { location, response, _ in
-            guard let location = location,
-                  let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let ext = extensions[http.mimeType ?? ""]
-            else { return completion(nil) }
-            // The attachment API infers the type from the file extension.
-            let file = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
-            do {
-                try FileManager.default.moveItem(at: location, to: file)
-                completion(try UNNotificationAttachment(identifier: "image", url: file))
-            } catch {
-                completion(nil)
-            }
+        guard let (data, response) = try? await PushTransport.load(request, limit: 5 * 1024 * 1024, validate: {
+            PushTransport.imageExtension($0) != nil
+        }), !Task.isCancelled, let ext = PushTransport.imageExtension(response) else { return nil }
+        // The attachment API infers the type from the file extension.
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+        do {
+            try data.write(to: file)
+            return try UNNotificationAttachment(identifier: "image", url: file)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            return nil
         }
     }
 }

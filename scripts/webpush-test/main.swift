@@ -94,6 +94,15 @@ check(PushMessage.notificationInfo(["enc": "bad", "origin": "https://same.test",
       "failed decryption never trusts unencrypted routing")
 let decrypted = PushMessage.notificationInfo(duplicate!.userInfo, registrations: [])
 check(decrypted["accountKey"] as? String == "entry-b", "already decrypted alerts keep account routing")
+let afterSignOut = PushMessage.notificationInfo(fallback, registrations: [accountA])
+check(PushMessage.foregroundAccount(afterSignOut, blockedAccounts: { ["entry-b"] }) == nil,
+      "an unresolved placeholder for a signed-out account must not alert")
+check(PushMessage.foregroundAccount(decrypted, blockedAccounts: { ["entry-b"] }) == nil,
+      "a decrypted alert must not present after its account is revoked")
+check(PushMessage.foregroundAccount(decrypted, blockedAccounts: { throw CocoaError(.fileReadNoPermission) }) == nil,
+      "an unreadable revocation list must not allow an alert")
+check(PushMessage.foregroundAccount(recovered, blockedAccounts: { ["entry-a"] }) == "entry-b",
+      "an allowed account can still present a recovered alert")
 for destination in ["https://evil.test/x", "//evil.test/x", "https://same.test.evil.test/x", "https://user@same.test/x"] {
     let payload = try! JSONSerialization.data(withJSONObject: ["url": destination])
     let note = PushMessage.open(enc: encrypt(payload, to: b.publicKey, auth: auth).base64URL, registrations: [accountB])

@@ -141,12 +141,13 @@ public class NativePushPlugin extends Plugin {
         }
         String relay = call.getString("relayUrl");
         Context context = getContext();
+        long generation = PushRelay.registrationGeneration(origin);
         network.execute(() -> {
             try {
                 String previousToken = PushStore.token(context);
                 String token = Tasks.await(FirebaseMessaging.getInstance().getToken(),
                     TOKEN_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                PushStore.Registration reg = PushRelay.register(context, origin, relay, token, backendOrigin, previousToken);
+                PushStore.Registration reg = PushRelay.register(context, origin, relay, token, backendOrigin, previousToken, generation);
                 JSObject result = new JSObject();
                 result.put("endpoint", reg.endpoint);
                 result.put("p256dh", PushStore.b64(reg.publicKey));
