@@ -32,7 +32,6 @@ import androidx.core.content.ContextCompat;
  */
 public class OngoingCallService extends Service {
 
-    private static final String EXTRA_TITLE = "title";
     private static final String CHANNEL_ID = "ongoing_call";
     private static final int NOTIFICATION_ID = 1;
 
