@@ -31,9 +31,19 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * The system share sheet's "Hasht" target (ACTION_SEND / SEND_MULTIPLE).
@@ -55,15 +65,24 @@ public class ShareTargetPlugin extends Plugin {
     static final String PATH_PREFIX = "/_hasht_share_/";
     private static final String CACHE_DIR = "shared";
     private static final int MAX_FILES = 10;
-    // Instances set their own upload limit and the page reports it; this only
-    // stops one share from filling the device.
     private static final long MAX_FILE_BYTES = 1L << 30;
+    private static final long MAX_TOTAL_BYTES = 1L << 30;
+    private static final long COPY_TIMEOUT_SECONDS = 30;
 
-    private static final ExecutorService copier = Executors.newSingleThreadExecutor();
+    // A provider can ignore interruption. Leave room for other shares, but
+    // never queue behind a stuck provider or create unbounded worker threads.
+    private static final Executor copier = new ThreadPoolExecutor(
+        0, 4, COPY_TIMEOUT_SECONDS, TimeUnit.SECONDS, new SynchronousQueue<>());
+    private static final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1);
+    static {
+        deadlines.setRemoveOnCancelPolicy(true);
+    }
     private static final SecureRandom random = new SecureRandom();
 
     private static final Object lock = new Object();
-    private static Future<Share> pending;
+    private static final Object cacheLock = new Object();
+    private static boolean cachePrepared;
+    private static CopyJob<Share> pending;
     private static final Map<String, Share> served = new HashMap<>();
 
     private static final class SharedFile {
@@ -100,18 +119,17 @@ public class ShareTargetPlugin extends Plugin {
             consume(intent);
             return;
         }
-        // Left over from a share that was never sent before the process died.
-        // Off the main thread, on the copier: it runs in order, so this
-        // finishes before the copy capture() queues next can create its dir.
-        boolean stale;
-        synchronized (lock) {
-            stale = pending == null && served.isEmpty();
-        }
-        if (stale) {
-            File root = new File(context.getCacheDir(), CACHE_DIR);
-            copier.execute(() -> deleteTree(root));
-        }
+        File root = new File(context.getCacheDir(), CACHE_DIR);
+        deadlines.execute(() -> prepareCache(root));
         capture(context, intent);
+    }
+
+    private static void prepareCache(File root) {
+        synchronized (cacheLock) {
+            if (cachePrepared) return;
+            deleteTree(root);
+            cachePrepared = true;
+        }
     }
 
     @Override
@@ -123,21 +141,18 @@ public class ShareTargetPlugin extends Plugin {
     /** The share the user sent here and hasn't taken yet; null if none. */
     @PluginMethod
     public void take(PluginCall call) {
-        Future<Share> future;
+        CopyJob<Share> job;
         synchronized (lock) {
-            future = pending;
+            job = pending;
             pending = null;
         }
-        if (future == null) {
+        if (job == null) {
             call.resolve(new JSObject().put("share", null));
             return;
         }
-        copier.execute(() -> {
-            Share share;
-            try {
-                share = future.get();
-            } catch (Exception e) {
-                call.reject("Couldn't read the shared content", "READ_FAILED", e);
+        job.result.whenComplete((share, error) -> {
+            if (error != null) {
+                call.reject("Couldn't read the shared content", "READ_FAILED");
                 return;
             }
             synchronized (lock) {
@@ -204,19 +219,19 @@ public class ShareTargetPlugin extends Plugin {
         if (fromHistory || (text == null && uris.isEmpty())) return false;
 
         Context app = context.getApplicationContext();
-        Future<Share> future = copier.submit(() -> copy(app, text, uris, type));
-        Future<Share> replaced;
+        String token = newToken();
+        File root = new File(app.getCacheDir(), CACHE_DIR);
+        CopyJob<Share> job = new CopyJob<>(new File(root, token));
+        CopyJob<Share> replaced;
         synchronized (lock) {
             replaced = pending;
-            pending = future;
+            pending = job;
         }
-        // Queued behind its own copy, so this never blocks.
-        if (replaced != null) copier.execute(() -> {
-            try {
-                deleteTree(replaced.get().dir);
-            } catch (Exception ignored) {
-            }
-        });
+        if (replaced != null) replaced.abandon();
+        job.start(copier, deadlines, () -> {
+            prepareCache(root);
+            return copy(app, text, uris, type, token, job);
+        }, COPY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         return true;
     }
 
@@ -262,22 +277,23 @@ public class ShareTargetPlugin extends Plugin {
         return new ArrayList<>(uris);
     }
 
-    private static Share copy(Context context, String text, List<Uri> uris, String intentType) {
-        String token = newToken();
-        File dir = new File(new File(context.getCacheDir(), CACHE_DIR), token);
+    private static Share copy(Context context, String text, List<Uri> uris, String intentType,
+                              String token, CopyJob<Share> job) throws IOException {
         List<SharedFile> files = new ArrayList<>();
+        ByteBudget budget = new ByteBudget(MAX_FILE_BYTES, MAX_TOTAL_BYTES);
         int skipped = 0;
         ContentResolver resolver = context.getContentResolver();
         for (Uri uri : uris) {
+            job.checkRunning();
             if (files.size() >= MAX_FILES || !readable(context, uri)) {
                 skipped++;
                 continue;
             }
-            SharedFile file = copyOne(resolver, uri, intentType, dir, files.size());
+            SharedFile file = copyOne(resolver, uri, intentType, job, files.size(), budget);
             if (file == null) skipped++;
             else files.add(file);
         }
-        return new Share(token, dir, text, files, skipped);
+        return new Share(token, job.dir, text, files, skipped);
     }
 
     /**
@@ -292,7 +308,8 @@ public class ShareTargetPlugin extends Plugin {
         return provider == null || !context.getPackageName().equals(provider.packageName);
     }
 
-    private static SharedFile copyOne(ContentResolver resolver, Uri uri, String intentType, File dir, int index) {
+    private static SharedFile copyOne(ContentResolver resolver, Uri uri, String intentType,
+                                      CopyJob<Share> job, int index, ByteBudget budget) throws IOException {
         String name = null;
         long size = -1;
         try (Cursor cursor = resolver.query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
@@ -306,30 +323,136 @@ public class ShareTargetPlugin extends Plugin {
         } catch (RuntimeException e) {
             // Metadata is optional; the stream is what matters.
         }
-        if (size > MAX_FILE_BYTES) return null;
+        job.checkRunning();
+        if (!budget.accepts(size)) return null;
 
         String type = resolver.getType(uri);
         if (type == null && intentType != null && !intentType.contains("*")) type = intentType;
         if (type == null) type = "application/octet-stream";
         name = displayName(name, type, index);
 
-        if (!dir.isDirectory() && !dir.mkdirs()) return null;
-        File out = new File(dir, Integer.toString(index));
-        try (InputStream in = resolver.openInputStream(uri); OutputStream os = new FileOutputStream(out)) {
+        job.checkRunning();
+        File out = new File(job.dir, Integer.toString(index));
+        long copied;
+        try (InputStream in = resolver.openInputStream(uri)) {
             if (in == null) return null;
-            byte[] buffer = new byte[64 * 1024];
-            long total = 0;
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                total += read;
-                if (total > MAX_FILE_BYTES) throw new IOException("too large");
-                os.write(buffer, 0, read);
+            FileOutputStream os = job.openOutput(out);
+            try (FileOutputStream output = os) {
+                copied = budget.copy(in, output);
+            } finally {
+                job.clearOutput(os);
             }
         } catch (IOException | RuntimeException e) {
             out.delete();
+            job.checkRunning();
             return null;
         }
+        budget.commit(copied);
         return new SharedFile(name, type, out);
+    }
+
+    static final class ByteBudget {
+        private final long fileLimit;
+        private long remaining;
+
+        ByteBudget(long fileLimit, long totalLimit) {
+            this.fileLimit = fileLimit;
+            this.remaining = totalLimit;
+        }
+
+        boolean accepts(long size) {
+            return size <= Math.min(fileLimit, remaining);
+        }
+
+        long copy(InputStream in, OutputStream out) throws IOException {
+            long remainingForFile = Math.min(fileLimit, remaining);
+            long copied = 0;
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("Share copy interrupted");
+                if (read > remainingForFile - copied) throw new IOException("Shared files are too large");
+                out.write(buffer, 0, read);
+                copied += read;
+            }
+            return copied;
+        }
+
+        void commit(long copied) {
+            remaining -= copied;
+        }
+    }
+
+    static final class CopyJob<T> {
+        final File dir;
+        final CompletableFuture<T> result = new CompletableFuture<>();
+        private FutureTask<Void> worker;
+        private ScheduledFuture<?> timer;
+        private FileOutputStream activeOutput;
+        private boolean finished;
+
+        CopyJob(File dir) {
+            this.dir = dir;
+        }
+
+        synchronized void start(Executor executor, ScheduledExecutorService clock, Callable<T> copy,
+                                long timeout, TimeUnit unit) {
+            if (finished) return;
+            worker = new FutureTask<>(() -> {
+                try {
+                    finish(copy.call(), null, false);
+                } catch (Exception error) {
+                    finish(null, error, false);
+                }
+                return null;
+            });
+            timer = clock.schedule(() -> finish(null, new TimeoutException(), true), timeout, unit);
+            try {
+                executor.execute(worker);
+            } catch (RejectedExecutionException busy) {
+                finish(null, busy, true);
+            }
+        }
+
+        synchronized void checkRunning() throws IOException {
+            if (finished) throw new IOException("Share copy no longer active");
+        }
+
+        synchronized FileOutputStream openOutput(File file) throws IOException {
+            checkRunning();
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create share cache");
+            activeOutput = new FileOutputStream(file);
+            return activeOutput;
+        }
+
+        synchronized void clearOutput(FileOutputStream output) {
+            if (activeOutput == output) activeOutput = null;
+        }
+
+        synchronized void abandon() {
+            if (finished) deleteTree(dir);
+            else finish(null, new CancellationException(), true);
+        }
+
+        private synchronized void finish(T value, Exception error, boolean interrupt) {
+            if (finished) return;
+            finished = true;
+            if (timer != null) timer.cancel(false);
+            if (interrupt && worker != null) worker.cancel(true);
+            if (error == null) {
+                result.complete(value);
+            } else {
+                if (activeOutput != null) {
+                    try {
+                        activeOutput.close();
+                    } catch (IOException ignored) {
+                    }
+                    activeOutput = null;
+                }
+                deleteTree(dir);
+                result.completeExceptionally(error);
+            }
+        }
     }
 
     private static String displayName(String name, String type, int index) {
