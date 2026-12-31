@@ -82,13 +82,7 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
 
     @objc func openSettings(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
-            let urlString: String
-            if #available(iOS 16.0, *) {
-                urlString = UIApplication.openNotificationSettingsURLString
-            } else {
-                urlString = UIApplication.openSettingsURLString
-            }
-            guard let url = URL(string: urlString) else {
+            guard let url = URL(string: UIApplication.openNotificationSettingsURLString) else {
                 call.reject("Couldn't open notification settings.")
                 return
             }

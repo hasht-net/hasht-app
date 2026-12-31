@@ -179,7 +179,7 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         table.sectionHeaderHeight = UITableView.automaticDimension
         table.estimatedSectionHeaderHeight = 40
         table.contentInset.bottom = 8
-        if #available(iOS 15.0, *) { table.sectionHeaderTopPadding = 4 }
+        table.sectionHeaderTopPadding = 4
         table.register(ShareDestinationCell.self, forCellReuseIdentifier: "destination")
         table.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(table)
