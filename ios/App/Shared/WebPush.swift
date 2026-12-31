@@ -172,6 +172,16 @@ enum PushKeychain {
         (try? loadAvailable()) ?? []
     }
 
+    static func blockedAccounts() throws -> Set<String> {
+        try ShareSession.removedPushAccounts().union(PushReadState.required().revokedAccounts())
+    }
+
+    static func loadForDelivery() throws -> [PushRegistration] {
+        let registrations = try loadAvailable()
+        let blocked = try blockedAccounts()
+        return registrations.filter { !blocked.contains($0.key) }
+    }
+
     /// Writers must distinguish inaccessible keys from an empty installation.
     static func loadAvailable() throws -> [PushRegistration] {
         var q = query

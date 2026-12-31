@@ -27,7 +27,7 @@ final class PushReadState {
     static func channel(_ tag: String) -> String {
         tag.components(separatedBy: "/message:").first ?? tag
     }
-    private func transaction<T>(write: Bool = true, _ body: (inout [String: Account]) throws -> T) throws -> T {
+    private func withLock<T>(_ body: () throws -> T) throws -> T {
         Self.mutex.lock()
         defer { Self.mutex.unlock() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -36,19 +36,49 @@ final class PushReadState {
         defer { close(lock) }
         guard flock(lock, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
         defer { flock(lock, LOCK_UN) }
-        let file = directory.appendingPathComponent("state.json")
-        var state: [String: Account] = [:]
-        var corrupt = false
-        if FileManager.default.fileExists(atPath: file.path) {
-            // An unreadable file still throws; one that can't be decoded never will be.
-            let data = try Data(contentsOf: file)
-            do { state = try JSONDecoder().decode([String: Account].self, from: data) }
-            catch { corrupt = true }
-        }
-        let result = try body(&state)
-        if write || corrupt { try JSONEncoder().encode(state).write(to: file, options: .atomic) }
-        return result
+        return try body()
     }
+
+    private func transaction<T>(write: Bool = true, _ body: (inout [String: Account]) throws -> T) throws -> T {
+        try withLock {
+            let file = directory.appendingPathComponent("state.json")
+            var state: [String: Account] = [:]
+            var corrupt = false
+            if FileManager.default.fileExists(atPath: file.path) {
+                // An unreadable file still throws; one that can't be decoded never will be.
+                let data = try Data(contentsOf: file)
+                do { state = try JSONDecoder().decode([String: Account].self, from: data) }
+                catch { corrupt = true }
+            }
+            let result = try body(&state)
+            if write || corrupt { try JSONEncoder().encode(state).write(to: file, options: .atomic) }
+            return result
+        }
+    }
+
+    // Revocations must survive both Keychain write errors and read-state repair.
+    func revokedAccounts() throws -> Set<String> {
+        try withLock { try readRevocations() }
+    }
+
+    func setRevoked(_ revoked: Bool, account: String) throws {
+        try withLock {
+            var accounts = try readRevocations()
+            if revoked { accounts.insert(account) } else { accounts.remove(account) }
+            try JSONEncoder().encode(accounts).write(to: revocationsFile, options: .atomic)
+        }
+    }
+
+    private var revocationsFile: URL { directory.appendingPathComponent("revoked.json") }
+
+    private func readRevocations() throws -> Set<String> {
+        do {
+            return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: revocationsFile))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
     func record(account: String, reads: [String: Double] = [:], removed: [String] = [], now: Double = Date().timeIntervalSince1970) throws {
         try transaction { state in
             for key in Array(state.keys) {

@@ -30,7 +30,7 @@ struct ShareSession: Codable, Equatable {
     }
 
     /// Nil only while the Keychain can't be read (before first unlock).
-    static func removedAccounts() -> [[String: String]]? {
+    static func removedAccounts(requireDecodable: Bool = false) -> [[String: String]]? {
         var query = removedQuery
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
@@ -40,7 +40,9 @@ struct ShareSession: Codable, Equatable {
         // Unreadable markers can't hide anything anyway; reporting them as a
         // locked Keychain would hide every server for good. The next removal
         // overwrites them.
-        return (try? JSONDecoder().decode([[String: String]].self, from: data)) ?? []
+        let entries = try? JSONDecoder().decode([[String: String]].self, from: data)
+        if requireDecodable { return entries }
+        return entries ?? []
     }
 
     static func rememberRemovedAccount(_ entry: [String: String]) -> Bool {
@@ -53,6 +55,11 @@ struct ShareSession: Codable, Equatable {
         if status == errSecSuccess { return true }
         guard status == errSecItemNotFound else { return false }
         return SecItemAdd(removedQuery.merging(attributes) { _, new in new } as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func removedPushAccounts() throws -> Set<String> {
+        guard let removed = removedAccounts(requireDecodable: true) else { throw CocoaError(.fileReadNoPermission) }
+        return Set(removed.compactMap { $0["key"] == "chat_auth" ? $0["origin"] : $0["id"] })
     }
 
     static func load() -> ShareSession? {

@@ -40,6 +40,18 @@ check(try !store.suppresses(account: "a", tag: "channel:c", ids: [], created: bo
 try store.record(account: "inactive", removed: ["expired"], now: 100)
 try store.record(account: "active", reads: ["channel:c": boundary], now: 100 + 8 * 86400)
 check(try store.snapshot(account: "inactive").removed.isEmpty)
+check(try store.revokedAccounts().isEmpty)
+try store.setRevoked(true, account: "signed-out")
+try store.forget(account: "signed-out")
+let extensionStore = PushReadState(directory: dir)
+check(try extensionStore.revokedAccounts() == ["signed-out"])
+try extensionStore.setRevoked(false, account: "signed-out")
+check(try store.revokedAccounts().isEmpty)
+try Data("{".utf8).write(to: dir.appendingPathComponent("revoked.json"))
+do {
+    _ = try store.revokedAccounts()
+    preconditionFailure("corrupt revocations were treated as empty")
+} catch is DecodingError {}
 let file = dir.appendingPathComponent("state.json")
 try Data("{".utf8).write(to: file)
 check(try store.snapshot(account: "a").reads.isEmpty)
