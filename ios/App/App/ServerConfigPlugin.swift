@@ -298,11 +298,7 @@ public class ServerConfigPlugin: CAPPlugin, CAPBridgedPlugin {
             Task { @MainActor in await push.unregister(origin: key) }
         }
         DispatchQueue.main.async {
-            if #available(iOS 16.0, *) {
-                UNUserNotificationCenter.current().setBadgeCount(0)
-            } else {
-                UIApplication.shared.applicationIconBadgeNumber = 0
-            }
+            UNUserNotificationCenter.current().setBadgeCount(0)
         }
         call.resolve()
     }

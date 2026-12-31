@@ -77,7 +77,7 @@ class NotificationService: UNNotificationServiceExtension {
             if let tag = message.tag { content.threadIdentifier = message.key + " " + (tag.components(separatedBy: "/message:").first ?? tag) }
             if message.kind == "catch_up" || message.kind == "update" {
                 content.sound = nil
-                if #available(iOSApplicationExtension 15.0, *) { content.interruptionLevel = .passive }
+                content.interruptionLevel = .passive
             }
         }
         let covered = (try? PushReadState.shared?.suppresses(account: message.key, tag: message.tag,
@@ -85,7 +85,7 @@ class NotificationService: UNNotificationServiceExtension {
         delivery.update { content in
             if covered {
                 content.sound = nil
-                if #available(iOSApplicationExtension 15.0, *) { content.interruptionLevel = .passive }
+                content.interruptionLevel = .passive
             }
         }
         guard delivery.pending else { return }
