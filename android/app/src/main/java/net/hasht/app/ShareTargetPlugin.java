@@ -26,6 +26,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -97,7 +98,7 @@ public class ShareTargetPlugin extends Plugin {
         }
     }
 
-    private static final class Share {
+    static final class Share {
         final String token;
         final File dir;
         final String text;
@@ -228,11 +229,20 @@ public class ShareTargetPlugin extends Plugin {
             pending = job;
         }
         if (replaced != null) replaced.abandon();
-        job.start(copier, deadlines, () -> {
+        startShare(job, text, !uris.isEmpty(), copier, () -> {
             prepareCache(root);
             return copy(app, text, uris, type, token, job);
-        }, COPY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        });
         return true;
+    }
+
+    static void startShare(CopyJob<Share> job, String text, boolean hasAttachments,
+                           Executor executor, Callable<Share> copy) {
+        if (hasAttachments) {
+            job.start(executor, deadlines, copy, COPY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } else {
+            job.finish(new Share(job.dir.getName(), job.dir, text, Collections.emptyList(), 0), null, false);
+        }
     }
 
     /** recreate() reuses the intent: it must not share again. */

@@ -98,4 +98,36 @@ public class ShareTargetPluginTest {
             deadlines.shutdownNow();
         }
     }
+
+    @Test public void textShareCompletesWhileAllCopyWorkersAreBusy() throws Exception {
+        ThreadPoolExecutor copier = new ThreadPoolExecutor(0, 4, 1, TimeUnit.SECONDS, new SynchronousQueue<>());
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            for (int i = 0; i < 4; i++) {
+                copier.execute(() -> {
+                    try {
+                        release.await();
+                    } catch (InterruptedException ignored) {
+                    }
+                });
+            }
+            assertThrows(RejectedExecutionException.class, () -> copier.execute(() -> {}));
+
+            File dir = new File(cache.getRoot(), "text-share");
+            ShareTargetPlugin.CopyJob<ShareTargetPlugin.Share> job = new ShareTargetPlugin.CopyJob<>(dir);
+            ShareTargetPlugin.startShare(job, "https://example.test", false, copier, () -> {
+                throw new AssertionError("Text shares do not copy attachments");
+            });
+            assertTrue(job.result.isDone());
+            ShareTargetPlugin.Share share = job.result.get(1, TimeUnit.SECONDS);
+            assertEquals("https://example.test", share.text);
+            assertEquals("text-share", share.token);
+            assertTrue(share.files.isEmpty());
+            assertEquals(0, share.skipped);
+            assertFalse(dir.exists());
+        } finally {
+            release.countDown();
+            copier.shutdownNow();
+        }
+    }
 }
