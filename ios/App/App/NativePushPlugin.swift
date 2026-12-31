@@ -286,10 +286,9 @@ public class NativePushPlugin: CAPPlugin, CAPBridgedPlugin, NotificationHandlerP
     public func willPresent(notification: UNNotification) -> UNNotificationPresentationOptions {
         let info = PushMessage.notificationInfo(notification.request.content.userInfo,
                                                 registrations: (try? PushKeychain.loadForDelivery()) ?? [])
+        guard let origin = PushMessage.foregroundAccount(info, blockedAccounts: PushKeychain.blockedAccounts) else { return [] }
         if Self.covered(info) { return [] }
-        let origin = info["accountKey"] as? String ?? info["origin"] as? String
-        if let origin, (try? PushKeychain.blockedAccounts().contains(origin)) != false { return [] }
-        if UIApplication.shared.applicationState == .active, origin != nil, origin == activeOrigin() {
+        if UIApplication.shared.applicationState == .active, origin == activeOrigin() {
             return []
         }
         if ["catch_up", "update"].contains(info["kind"] as? String ?? "") { return [.list] }

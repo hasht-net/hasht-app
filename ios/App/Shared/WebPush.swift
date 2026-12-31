@@ -149,6 +149,12 @@ struct PushMessage {
         guard let enc = info["enc"] as? String else { return info }
         return open(enc: enc, registrations: registrations())?.userInfo ?? [:]
     }
+
+    static func foregroundAccount(_ info: [AnyHashable: Any], blockedAccounts: () throws -> Set<String>) -> String? {
+        guard let account = info["accountKey"] as? String ?? info["origin"] as? String, !account.isEmpty,
+              let blocked = try? blockedAccounts(), !blocked.contains(account) else { return nil }
+        return account
+    }
 }
 
 /// Registrations live in the Keychain, in the App Group's access group, so
