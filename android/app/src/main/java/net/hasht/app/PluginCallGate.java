@@ -48,6 +48,8 @@ final class PluginCallGate {
     }
 
     static void install(Bridge bridge, String launchOrigin) {
+        // Only the WebMessageListener can verify which frame sent a call.
+        bridge.getWebView().removeJavascriptInterface("androidBridge");
         MessageHandler.Interceptor capacitor = bridge.getCallInterceptor("message");
         String origin = launchOrigin != null ? launchOrigin : bridge.getLocalUrl();
         bridge.registerInterceptor("message", data -> {
